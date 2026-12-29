@@ -37,10 +37,10 @@ Use `docker compose down` to stop the services. Model files and the database vol
 
 ## Try a screening
 
-1. Accept the demo consent and select **Start screening**. Describe a fictional problem in your own words, for example “My head feels heavy when I wake up and sometimes the whole room seems to move. It started two months ago.”
+1. Accept the demo consent and select **Start screening**. Give a fictional name, age and gender or choose **Skip** for any of them. Then describe the problem in English, Hindi or Hinglish, for example “My head feels heavy when I wake up and sometimes the whole room seems to move. It started two months ago.”
 2. Volunteer additional information in any order. Try “I went to a doctor near my house last month and he gave me some tablets.” If you remember the medicine, say what it was and how long you used it. Otherwise say “I don’t remember”.
 3. Explain what changed. For example, “The spinning stopped but the heaviness was still there.” If the symptoms returned, say when. The assistant should follow the story and leave unreported details open.
-4. Select **Review now** when ready. Check the original wording, particularly the medicine, timing and any links between them. Select **Edit**, then a numbered entry to correct or remove it. Confirm only when the summary is accurate. The checklist suggests bringing existing reports and prescriptions or medicine names when available. No new test or paperwork is required.
+4. The editable summary appears after the last question. To finish early, type “finish”, “समाप्त करें” or “bas itna hi”. Check the wording, particularly the medicine, timing and any links between them. Select **Edit**, then a field or numbered entry to correct it. Confirm only when the summary is accurate. The checklist suggests bringing existing reports and prescriptions or medicine names when available. No new test or paperwork is required.
 5. Try “I have been having frequent headaches and dizziness.” Enter “3 times per week”, then 7 for the headache severity. At review, type “Actually my headache is a five”. The dizziness details should stay unchanged.
 6. In a fresh visit, enter “मुझे सिर दर्द हो रहा है।” and then “It's been three days now.” Verify that the onset question is in Hindi and the severity question is in English.
 7. In a separate visit try “My face is drooping”. Emergency guidance should immediately replace the interview without asking for documents.

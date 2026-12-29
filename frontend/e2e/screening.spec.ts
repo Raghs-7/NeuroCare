@@ -1,9 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
 
-async function begin(page: Page) {
+async function begin(page: Page, profile = ["Skip", "Skip", "Skip"]) {
   await page.goto("/");
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Start screening" }).click();
+  await expect(page.getByRole("log")).toContainText("Hello!");
+  for (const text of profile) {
+    await expect(page.getByRole("button", { name: "Skip" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Review now" })).toHaveCount(
+      0,
+    );
+    await answer(page, text);
+  }
   await expect(page.getByRole("log")).toContainText("in your own words");
 }
 
@@ -21,7 +29,7 @@ async function answer(page: Page, text: string) {
 test("Ravi reviews and corrects a multi-symptom screening", async ({
   page,
 }) => {
-  await begin(page);
+  await begin(page, ["Ravi", "35", "Male"]);
   await answer(page, "I have been having frequent headaches and dizziness.");
   for (const name of ["Rarely", "Occasionally", "Frequently", "All the time"])
     await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
@@ -30,8 +38,23 @@ test("Ravi reviews and corrects a multi-symptom screening", async ({
   await expect(page.getByRole("log")).toContainText("When did your headache");
   for (const text of ["three days", "a few days", "4", "Occasionally"])
     await answer(page, text);
-  await page.getByRole("button", { name: "Review now" }).click();
+  for (const topic of [
+    "doctor",
+    "medicines",
+    "past illnesses",
+    "supplements",
+  ]) {
+    await expect(page.locator(".current-turn")).toContainText(topic);
+    await expect(page.getByRole("button", { name: "Review now" })).toHaveCount(
+      0,
+    );
+    await expect(page.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Skip" }).click();
+  }
   const review = page.getByText(/Please check your answers/).last();
+  await expect(review).toContainText("Name — Ravi");
+  await expect(review).toContainText("Age — 35");
+  await expect(review).toContainText("Gender — Male");
   await expect(review).toContainText(
     "Headache — Frequently, 3 times per week · severity 7/10",
   );
@@ -60,7 +83,7 @@ test("an unfamiliar description reaches review with a visit checklist", async ({
   const account =
     "My fingers feel like tiny bubbles are popping under the skin.";
   await answer(page, account + " I visited a clinic and took a tablet.");
-  await page.getByRole("button", { name: "Review now" }).click();
+  await answer(page, "finish");
   await expect(
     page.getByText(/Please check your answers/).last(),
   ).toContainText("tiny bubbles");
@@ -89,7 +112,7 @@ test("an unfamiliar description reaches review with a visit checklist", async ({
     await doctor.getByLabel("Username").fill("doctor");
     await doctor.getByLabel("Password").fill(password);
     await doctor.getByRole("button", { name: "Sign in" }).click();
-    // Early review has no demographics. The newest routine report follows any urgent visits.
+    // This patient skipped the optional details.
     const queue = doctor.getByRole("complementary", { name: "Patient queue" });
     await queue
       .getByRole("button", { name: /Name not recorded/ })
@@ -138,6 +161,15 @@ test("Hindi headache intake continues in English on mobile", async ({
   await page.getByRole("button", { name: "जाँच शुरू करें" }).click();
   const input = page.getByRole("textbox", { name: "आपका जवाब" });
   const log = page.getByRole("log");
+  await expect(log).toContainText("नमस्ते");
+  for (const question of ["नाम", "उम्र", "लिंग"]) {
+    await expect(log).toContainText(question);
+    await expect(
+      page.getByRole("button", { name: "अभी समीक्षा करें" }),
+    ).toHaveCount(0);
+    await page.getByRole("button", { name: "छोड़ें" }).click();
+  }
+  await expect(log).toContainText("अपने शब्दों में");
   const symptom = "मुझे सिर दर्द हो रहा है।";
   await input.fill(symptom);
   await input.press("Enter");

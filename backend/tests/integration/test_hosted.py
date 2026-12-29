@@ -92,6 +92,8 @@ def test_adaptive_interview_hosted_requires_consent_and_excludes_controls():
             self.answers = []
 
         async def read(self, text, topic, context):
+            for identifier in ("asha", "verma", "37", "female", "meera", "example.org"):
+                assert identifier not in (text + topic + context).casefold()
             self.answers.append(text)
             return None
 
@@ -103,9 +105,21 @@ def test_adaptive_interview_hosted_requires_consent_and_excludes_controls():
             )
             headers = {"Authorization": "Bearer " + result.json()["token"]}
             for text in (
+                "Asha Verma",
+                "999",
+                "37",
+                "Female",
                 "I have headaches",
                 "Where is Neurology?",
-                "Review now",
+                "Asha here",
+                "Contact me at patient@example.org",
+                "three days",
+                "finish",
+                "Edit",
+                "Name",
+                "Meera",
+                "Add a symptom",
+                "I feel dizzy",
                 "My speech is slurred",
             ):
                 result = client.post(
@@ -113,4 +127,6 @@ def test_adaptive_interview_hosted_requires_consent_and_excludes_controls():
                 )
                 assert result.status_code == 200
             assert result.json()["urgent"]
-            assert reader.answers == (["I have headaches"] if share else [])
+            assert reader.answers == (
+                ["I have headaches", "three days", "I feel dizzy"] if share else []
+            )

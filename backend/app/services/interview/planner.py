@@ -119,8 +119,4 @@ def choose(state: Intake, memo: Interview, suggested: str = "none") -> None:
         if key not in memo.handled:
             focus(state, memo, key)
             return
-    for field in ("name", "age", "gender"):
-        if field not in memo.handled and getattr(state, field) is None:
-            focus(state, memo, field, field)
-            return
     focus(state, memo, "review", "review")

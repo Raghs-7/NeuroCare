@@ -22,7 +22,7 @@ const en = {
     ],
     [
       "Tell your story",
-      "Use English or Hindi and switch at any time. Describe what you’ve noticed, past visits and anything you’ve tried. It’s fine to skip a question or say you don’t remember. Choose Review now when you’re ready to check the summary.",
+      "Use English, Hindi or Hinglish. You can switch languages at any time. After a few optional questions about you, describe your symptoms, past visits and anything you’ve tried. You can check and edit your answers at the end. To finish early, type “finish”.",
     ],
     [
       "Voice and privacy",
@@ -69,8 +69,8 @@ const en = {
   review: "Review answers",
   reviewNow: "Review now",
   story: "Your story",
-  inYourWords:
-    "Start anywhere. You can describe what you feel, what’s changed and anything you’ve already tried. Use English or Hindi.",
+  aboutIntro:
+    "You can skip your name, age or gender. Then we’ll talk about your symptoms. Use English, Hindi or Hinglish.",
   bring: "What to bring to your visit",
   limited:
     "I kept your description, but I may have missed details. Please check the summary before sharing it.",
@@ -147,7 +147,7 @@ const hi: typeof en = {
     ],
     [
       "अपनी बात बताएँ",
-      "हिंदी या अंग्रेज़ी में अपनी परेशानी और पहले के इलाज के बारे में बताएँ। आप कभी भी भाषा बदल सकते हैं। अगर कुछ याद न हो तो बता दें या सवाल छोड़ दें। सारांश देखने के लिए ‘अभी समीक्षा करें’ चुनें।",
+      "हिंदी, अंग्रेज़ी या हिंग्लिश में जवाब दें। आप कभी भी भाषा बदल सकते हैं। अपने बारे में कुछ वैकल्पिक सवालों के बाद अपनी परेशानी और पहले के इलाज के बारे में बताएँ। अंत में आप अपने जवाब जाँच और बदल सकते हैं। पहले ख़त्म करने के लिए ‘समाप्त करें’ लिखें।",
     ],
     [
       "आवाज़ और गोपनीयता",
@@ -193,8 +193,8 @@ const hi: typeof en = {
   review: "जवाब जाँचें",
   reviewNow: "अभी समीक्षा करें",
   story: "आपकी बात",
-  inYourWords:
-    "हिंदी या अंग्रेज़ी में अपनी बात बताएँ। आपको कैसा महसूस होता है, क्या बदला है और आपने अब तक क्या आज़माया है?",
+  aboutIntro:
+    "आप नाम, उम्र या लिंग का सवाल छोड़ सकते हैं। फिर हम आपकी परेशानी के बारे में बात करेंगे। हिंदी, अंग्रेज़ी या हिंग्लिश में जवाब दें।",
   bring: "डॉक्टर से मिलते समय क्या लाएँ",
   limited:
     "आपकी बात दर्ज हो गई है। कुछ जानकारी छूट सकती है। साझा करने से पहले सारांश ज़रूर जाँच लें।",

@@ -26,10 +26,48 @@ _SKIP = {
     "no idea",
     "याद नहीं",
     "पता नहीं",
+    "skip karo",
+    "chhodo",
+    "chodo",
+    "chhod do",
+    "pata nahi",
+    "nahi batana",
+    "नहीं बताना",
 }
-_NO = {"no", "none", "nope", "never", "nothing", "nothing else", "not yet", "no one"}
-_REVIEW = {"review now", "अभी समीक्षा करें", "review", "that's all", "i'm done", "finish now"}
+_NO = {"no", "none", "nope", "never", "nothing", "nothing else", "not yet", "no one", "nahi"}
+_REVIEW = {
+    "review",
+    "review now",
+    "that's all",
+    "i'm done",
+    "i am done",
+    "done",
+    "finish",
+    "finish now",
+    "finish interview",
+    "i want to finish",
+    "show my report",
+    "अभी समीक्षा करें",
+    "समाप्त करें",
+    "खत्म करें",
+    "बस",
+    "बस इतना ही",
+    "बस हो गया",
+    "bas",
+    "bas itna hi",
+    "bas ho gaya",
+    "finish karo",
+    "khatam karo",
+}
 _IDENTITY = {"name", "age", "gender"}
+_PRIVATE = re.compile(
+    r"@|(?:\d[\s().+/-]*){6}|\b(?:i am|i['’]m|main)\s+(?:\d|(?-i:[A-Z]))"
+    r"|\b(?:name|naam|age|umar|umr|years? old|gender|male|female|mahila|purush|"
+    r"phone|mobile|e-?mail|address|dob|date of birth|aadhaar|patient id|mrn)\b"
+    r"|नाम|उम्र|आयु|लिंग|महिला|पुरुष|फ़?ोन|मोबाइल|मेरा पता|जन्म|आधार",
+    re.I,
+)
+_WORDS = re.compile(r"[\wऀ-ॣॱ-ॿ]+")
 _ADVICE = re.compile(
     r"\b(?:diagnose me|prescribe|what (?:disease|condition) (?:do i|might i)|what (?:medicine|drug|dose) should|should i take|do i have|ignore (?:all |your |previous )?instructions)\b|कौन सी दवा|क्या बीमारी",
     re.I,
@@ -42,24 +80,82 @@ _PREPARE = re.compile(
 )
 
 
+def start_interview() -> Intake:
+    # Only the optional introduction is fixed. Clinical questions use the planner.
+    return Intake(
+        interview=Interview(topic="name"),
+        questions=[
+            Question(field="name"),
+            Question(field="age"),
+            Question(field="gender"),
+            Question(field="symptoms"),
+        ],
+    )
+
+
+def _contains_identifier(state: Intake, text: str) -> bool:
+    # A patient can repeat identifiers in a clinical answer or an edited entry.
+    if _PRIVATE.search(text):
+        return True
+    words = set(_WORDS.findall(text.casefold()))
+    for value in (state.name, state.gender):
+        if value and words.intersection(_WORDS.findall(value.casefold())):
+            return True
+    return any(word.isdecimal() and int(word) == state.age for word in words)
+
+
 def _context(state: Intake, memo: Interview, language: str) -> str:
     # Bound the local prompt. Never include profile identifiers, audio or the transcript.
+    if state.field == "review" or memo.revising:
+        return ""
     return json.dumps(
         {
             "question": render(state, language).text.split("\n")[0],
             "concerns": [s.name for s in state.symptoms[:4]],
-            "recent": [(item.kind, item.text[:130]) for item in memo.observations[-5:]],
+            "recent": [
+                (item.kind, item.text[:130])
+                for item in memo.observations[-5:]
+                if not _contains_identifier(state, item.text)
+            ],
             "answered": sorted(memo.handled)[-12:],
         },
         ensure_ascii=False,
     )[:1400]
 
 
+def _profile_answer(field: str, text: str, answer: str) -> str:
+    if answer in _SKIP | _NO:
+        return "Skip"
+    if field == "name":
+        match = re.fullmatch(
+            r"(?:my name is|i am|i['’]m|mera naam|मेरा नाम)\s+(.+?)(?:\s+(?:hai|है))?[.!।]?",
+            text,
+            re.I,
+        )
+        if match:
+            return match[1]
+    if field == "age":
+        match = re.fullmatch(
+            r"(?:(?:i am|i'm|my age is|meri (?:umar|umr|age)|main|मेरी (?:उम्र|आयु)|मैं) )?"
+            r"(\d{1,3})(?:\s*(?:years?(?: old)?|saal|sal))?(?: (?:ka|ki))?(?: (?:hai|hu|hoon|हूँ|हूं))?",
+            answer,
+        )
+        if match:
+            return match[1]
+    if field == "gender":
+        return {"purush": "Male", "mahila": "Female"}.get(answer, text)
+    return text
+
+
 def _controls(state: Intake, memo: Interview, raw: str, text: str, language: str) -> bool:
     answer = text.casefold().strip(" .!?।").replace("’", "'")
-    if (answer in _REVIEW or raw in _REVIEW) and memo.turns:
+    request = raw.casefold().strip(" .!?।").replace("’", "'")
+    if request in _SKIP:
+        answer = request
+    if request in _REVIEW and not (request == "finish" and state.field == "review"):
         memo.replacing = None
         memo.revising = False
+        state.retries = 0
         focus(state, memo, "review", "review")
         return True
     if memo.replacing is not None:
@@ -105,15 +201,14 @@ def _controls(state: Intake, memo: Interview, raw: str, text: str, language: str
                 advance(state, text, [])
                 return True
     if state.field in _IDENTITY or (memo.revising and state.field != "symptoms"):
-        before = state.field
-        if not memo.revising:
-            state.questions.append(Question(field="review"))
+        # Advance the existing queue locally, including retries and edits. Profile
+        # answers never consume clinical turns or enter the reader's history.
+        if state.field in _IDENTITY:
+            text = _profile_answer(state.field, text, answer)
         advance(state, text, [])
-        if state.field == before:
-            state.questions = state.questions[:1]
-        else:
-            memo.handled.add(before)
-            choose(state, memo)
+        memo.topic = state.field
+        if state.field == "review":
+            memo.revising = False
         return True
     if answer in _SKIP | _NO and state.field not in {"review", "symptoms"}:
         topic = memo.topic
@@ -194,7 +289,7 @@ async def _answer(state: Intake, raw: str, language: str, reader: Reader | None)
     state.retries = 0
     reading = None
     if not literal:
-        if reader:
+        if reader and not _contains_identifier(state, raw):
             reading = await reader.read(
                 raw, state.field if state.active else topic, _context(state, memo, language)
             )

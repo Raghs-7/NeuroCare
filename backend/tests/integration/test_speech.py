@@ -61,6 +61,8 @@ def say(client, text):
 
 def test_meera_audio_draft_then_send_and_speak_current_question(visit):
     client, engine = visit
+    for text in ("Meera", "35", "Female"):
+        say(client, text)
     draft = upload(client).json()
     assert draft["text"] == MEERA and not draft["repeat"] and not draft["urgent_message"]
     played = client.post(TTS)
@@ -84,7 +86,8 @@ def test_meera_audio_draft_then_send_and_speak_current_question(visit):
 )
 def test_uncertain_draft_does_not_advance(visit, change):
     client, engine = visit
-    say(client, "headache")
+    for text in ("Skip", "Skip", "Skip", "headache"):
+        say(client, text)
     engine.result = engine.result.model_copy(update=change)
     draft = upload(client).json()
     assert draft["repeat"] and not draft["text"]
@@ -105,6 +108,9 @@ def test_warning_precedes_review_of_even_a_low_confidence_recording(visit):
 def test_review_does_not_read_private_fields_aloud(visit):
     client, engine = visit
     for text in [
+        "Meera",
+        "35",
+        "Female",
         "headache",
         "today",
         "2",
@@ -116,9 +122,6 @@ def test_review_does_not_read_private_fields_aloud(visit):
         "Skip",
         "Skip",
         "No",
-        "Meera",
-        "35",
-        "Female",
     ]:
         prompt = say(client, text)
     assert "Meera" in prompt["text"]

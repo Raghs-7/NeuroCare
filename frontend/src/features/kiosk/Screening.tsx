@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Check,
   CircleAlert,
-  ClipboardCheck,
   FolderOpen,
   LogOut,
   MessageSquareText,
@@ -83,12 +82,9 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
   const done = prompt.complete || prompt.urgent;
   const { token, session_ttl_seconds } = session;
   const opening = !messages.length && !answer && !done;
-  const canReview =
-    prompt.interview &&
-    !answer &&
-    !done &&
-    !["symptoms", "review", "edit"].includes(prompt.field) &&
-    !prompt.choices.includes(t.reviewNow);
+  const choices = prompt.choices.filter(
+    (option) => option !== copy.en.reviewNow && option !== copy.hi.reviewNow,
+  );
   const toBring =
     !prompt.urgent && (prompt.field === "review" || prompt.complete)
       ? prompt.preparation
@@ -322,7 +318,7 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
           <div className="opening">
             <img src="/brand.svg" alt="" width="54" height="54" />
             <h2>{prompt.text}</h2>
-            <p>{prompt.interview ? t.inYourWords : t.describe}</p>
+            <p>{prompt.interview ? t.aboutIntro : t.describe}</p>
             {!prompt.interview && (
               <button
                 className="text-btn sample"
@@ -346,15 +342,6 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
             <Bubble language={language} user={false} text={prompt.text} />
             {prompt.limited && !done && (
               <p className="limited-note">{t.limited}</p>
-            )}
-            {canReview && (
-              <button
-                className="text-btn review-now"
-                disabled={disableShortcut}
-                onClick={() => send(t.reviewNow)}
-              >
-                <ClipboardCheck size={17} /> {t.reviewNow}
-              </button>
             )}
             {!!toBring?.length && (
               <section className="visit-prep" aria-label={t.bring}>
@@ -419,9 +406,9 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
           </div>
         ) : (
           <>
-            {!answer && prompt.choices.length > 0 && (
+            {!answer && choices.length > 0 && (
               <div className={"choices " + prompt.field}>
-                {prompt.choices.map((option) => (
+                {choices.map((option) => (
                   <button
                     disabled={disableShortcut}
                     key={option}

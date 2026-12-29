@@ -425,10 +425,6 @@ dialog::backdrop {
   margin-left: var(--inset);
   max-width: 66ch;
 }
-.review-now {
-  margin: 5px 0 0 calc(var(--inset) - 10px);
-  color: var(--color-brand);
-}
 .visit-prep {
   margin-top: 14px;
   border-left: 3px solid var(--color-brand);

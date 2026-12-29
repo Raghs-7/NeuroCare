@@ -27,30 +27,15 @@ test("Meera repeats unclear audio and reviews her transcript before sending", as
       },
     });
   });
-  const opening = {
-    text: "What symptoms are you experiencing?",
-    field: "symptoms",
-    choices: [],
-    complete: false,
-    urgent: false,
-    language: "en",
-  };
   const draft =
     "I have been feeling dizzy for a few days, and my vision is blurry.";
   const turns: string[] = [];
   let clips = 0;
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
-    if (request.method() === "DELETE") return route.fulfill({ status: 204 });
     const path = new URL(request.url()).pathname;
-    if (path.endsWith("/sessions")) {
-      return route.fulfill({
-        status: 201,
-        json: { token: "sample", session_ttl_seconds: 120, prompt: opening },
-      });
-    }
     if (path.endsWith("/speech/transcribe")) {
-      expect(request.headers().authorization).toBe("Bearer sample");
+      expect(request.headers().authorization).toMatch(/^Bearer .+/);
       expect(request.headers()["content-type"]).toBe("audio/wav");
       const bytes = request.postDataBuffer()!;
       expect(bytes.toString("ascii", 0, 4)).toBe("RIFF");
@@ -72,21 +57,21 @@ test("Meera repeats unclear audio and reviews her transcript before sending", as
     }
     if (path.endsWith("/turns")) {
       turns.push(request.postDataJSON().text);
-      return route.fulfill({
-        json: {
-          ...opening,
-          field: "severity",
-          text: "Rate your dizziness from 1 to 10.",
-        },
-      });
     }
-    return route.abort();
+    return route.continue();
   });
   await page.setViewportSize({ width: 375, height: 740 });
   await page.goto("/");
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "Start screening" }).click();
   const answer = page.getByRole("textbox", { name: "Your answer" });
+  const profile = ["Meera", "35", "Female"];
+  for (const text of profile) {
+    await expect(answer).toBeEditable();
+    await answer.fill(text);
+    await answer.press("Enter");
+  }
+  await expect(page.getByRole("log")).toContainText("in your own words");
   async function record() {
     await page.getByRole("button", { name: "Record answer" }).click();
     const stop = page.getByRole("button", { name: "Stop recording" });
@@ -101,12 +86,14 @@ test("Meera repeats unclear audio and reviews her transcript before sending", as
   await record();
   await expect(answer).toHaveValue(draft);
   await expect(page.getByRole("status")).toContainText("Check the transcript");
-  expect(turns).toEqual([]);
+  expect(turns).toEqual(profile);
   const corrected = draft.replace("a few", "three");
   await answer.fill(corrected);
   await page.getByRole("button", { name: "Send answer" }).click();
-  await expect(page.getByRole("log")).toContainText("Rate your dizziness");
-  expect(turns).toEqual([corrected]);
+  await expect(page.getByRole("log")).toContainText(
+    "how severe is your dizziness",
+  );
+  expect(turns).toEqual([...profile, corrected]);
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(375);

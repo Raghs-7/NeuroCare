@@ -164,6 +164,8 @@ def render(state: Intake, language: str) -> Response:
         prompt = Prompt(field=field, text=QUESTIONS[memory.topic][hi], choices=choices)
     else:
         prompt = localize(current(state), state, language)
+    if field == "name" and not memory.revising:
+        prompt.text = ("नमस्ते! " if hi else "Hello! ") + prompt.text
     if memory.topic == "visit" and state.symptoms and not hi:
         concerns = " or ".join(s.name for s in state.symptoms[:2])
         prompt.text = f"Have you seen a doctor or visited a clinic for the {concerns} before?"

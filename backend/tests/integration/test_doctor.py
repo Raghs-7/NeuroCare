@@ -120,11 +120,11 @@ def test_ravi_snapshot_after_review_and_clear(authorized):
 def test_abandoned_session_is_not_a_report_and_urgent_text_is_preserved(authorized):
     client, doctor = authorized
     patient = begin(client)
-    turns(client, patient, "headache")
+    turns(client, patient, "Skip", "Skip", "Skip", "headache")
     client.delete(f"{API}/sessions", headers=patient)
     assert client.get(DOCTOR, headers=doctor).json() == []
     urgent = "My left arm is suddenly weak"
-    prompt, _ = turns(client, begin(client), "headache", urgent)
+    prompt, _ = turns(client, begin(client), "Skip", "Skip", "Skip", "headache", urgent)
     assert prompt["urgent"]
     (summary,) = client.get(DOCTOR, headers=doctor).json()
     assert summary["urgent"] and summary["name"] is None

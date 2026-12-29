@@ -16,9 +16,8 @@ from app.providers.history import Reader
 from app.schemas import Feedback, Response, SessionCreated, Turn
 from app.services.conversation import Intake, advance, needs_extraction, opening
 from app.services.conversation.prompts import current
-from app.services.interview.engine import respond
+from app.services.interview.engine import respond, start_interview
 from app.services.interview.questions import render
-from app.services.interview.state import Interview
 from app.services.languages import PACKS, canonical, detect, localize, warning_for
 from app.services.queue import ReportQueue
 from app.services.reception import lookup
@@ -104,7 +103,7 @@ class Sessions:
             self.security.revoke(token)
             raise
         if interview:
-            visit.intake.interview = Interview()
+            visit.intake = start_interview()
             visit.last = render(visit.intake, language)
         return SessionCreated(
             token=token,

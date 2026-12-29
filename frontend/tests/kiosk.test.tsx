@@ -22,12 +22,15 @@ function prompt(
     urgent: false,
   };
 }
+const greeting = "Hello! What name should we use for this visit?";
 const start = (interview = false) =>
   Response.json(
     {
       token,
       session_ttl_seconds: 120,
-      prompt: { ...prompt("What are your symptoms?"), interview },
+      prompt: interview
+        ? { ...prompt(greeting, "name", ["Skip"]), interview }
+        : prompt("What are your symptoms?"),
     },
     { status: 201 },
   );
@@ -44,7 +47,9 @@ async function begin(interview = false) {
   api.mockResolvedValueOnce(start(interview));
   await user.click(screen.getByRole("checkbox"));
   await user.click(button("Start screening"));
-  expect(await screen.findByText("What are your symptoms?")).toBeVisible();
+  expect(
+    await screen.findByText(interview ? greeting : "What are your symptoms?"),
+  ).toBeVisible();
   return user;
 }
 
@@ -64,7 +69,7 @@ test("requires explicit consent before creating a session", async () => {
   expect(sessionStorage.length + localStorage.length).toEqual(0);
 });
 
-test("an open story can go straight to review and a visit checklist without losing a draft", async () => {
+test("optional details precede symptoms and an explicit finish opens the editable summary", async () => {
   const user = await begin(true);
   const story = "My fingers buzz. I went to a clinic twice.";
   const preparation = [
@@ -72,14 +77,24 @@ test("an open story can go straight to review and a visit checklist without losi
     "Bring your medication list.",
   ];
   const review = {
-    ...prompt("Please review. " + story, "review", ["Confirm"]),
+    ...prompt("Please review. Meera. " + story, "review", ["Confirm", "Edit"]),
     interview: true,
     preparation,
   };
+  for (const question of [
+    prompt("How old are you in years?", "age", ["Skip"]),
+    prompt("How would you describe your gender?", "gender", ["Female", "Skip"]),
+    prompt("What brought you here today?"),
+  ]) {
+    api.mockResolvedValueOnce(Response.json({ ...question, interview: true }));
+  }
   api
     .mockResolvedValueOnce(
       Response.json({
-        ...prompt("What changed after those visits?", "followup", ["Skip"]),
+        ...prompt("What changed after those visits?", "followup", [
+          "Skip",
+          "Review now",
+        ]),
         interview: true,
         limited: true,
       }),
@@ -94,19 +109,36 @@ test("an open story can go straight to review and a visit checklist without losi
     )
     .mockResolvedValueOnce(Response.json({ channels: [] }))
     .mockResolvedValueOnce(noContent());
-  expect(screen.queryByRole("button", { name: "Review now" })).toBeNull();
+  const noReview = () => {
+    expect(screen.queryByRole("button", { name: "Review now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(
+      screen.queryByRole("region", { name: "What to bring to your visit" }),
+    ).toBeNull();
+  };
+  expect(screen.getByRole("log")).toHaveTextContent("skip your name");
   expect(screen.queryByText(/sample answer/)).toBeNull();
+  noReview();
+  await user.type(input(), "Meera{Enter}");
+  noReview();
+  await user.click(button("Skip"));
+  noReview();
+  await user.click(button("Female"));
+  expect(screen.getByRole("log")).toHaveTextContent("What brought you here");
+  noReview();
   await user.type(input(), story + "{Enter}");
   expect(screen.getByRole("log")).toHaveTextContent("I kept your description");
+  noReview();
   await user.type(input(), "A detail");
-  expect(button("Review now")).toBeDisabled();
   expect(button("Skip")).toBeDisabled();
   await user.clear(input());
-  await user.click(button("Review now"));
-  expect(JSON.parse(String(api.mock.calls[2]?.[1]?.body)).text).toBe(
-    "Review now",
-  );
-  expect(screen.queryByRole("button", { name: "Review now" })).toBeNull();
+  await user.type(input(), "finish{Enter}");
+  expect(
+    api.mock.calls
+      .slice(1)
+      .map(([, options]) => JSON.parse(String(options?.body)).text),
+  ).toEqual(["Meera", "Skip", "Female", story, "finish"]);
+  expect(button("Edit")).toBeVisible();
   const checklist = () =>
     screen.getByRole("region", { name: "What to bring to your visit" });
   for (const item of preparation) expect(checklist()).toHaveTextContent(item);
@@ -118,13 +150,13 @@ test("an open story can go straight to review and a visit checklist without losi
   expect(screen.queryByRole("log")).toBeNull();
 });
 
-test("Hindi review is offered once and urgent guidance suppresses routine reminders", async () => {
+test("Hindi skips stay available without early review and emergencies interrupt intake", async () => {
   const user = await begin(true);
   const action = "अभी समीक्षा करें";
   api
     .mockResolvedValueOnce(
       Response.json({
-        ...prompt("कब शुरू हुआ?", "followup", [action]),
+        ...prompt("आपकी उम्र कितने साल है?", "age", ["छोड़ें", action]),
         language: "hi",
         interview: true,
       }),
@@ -138,8 +170,9 @@ test("Hindi review is offered once and urgent guidance suppresses routine remind
         limited: true,
       }),
     );
-  await user.type(input(), "मुझे चक्कर आते हैं।{Enter}");
-  expect(button(action)).toBeEnabled();
+  await user.type(input(), "मीरा{Enter}");
+  expect(screen.queryByRole("button", { name: action })).toBeNull();
+  expect(button("छोड़ें")).toBeEnabled();
   await user.type(
     screen.getByRole("textbox"),
     "I suddenly have slurred speech{Enter}",
@@ -378,6 +411,7 @@ test("Hindi consent, help and feedback use the selected language", async () => {
   expect(screen.getByText("केवल काल्पनिक जानकारी दें।")).toBeVisible();
   await user.click(button("सहायता"));
   expect(screen.getByRole("dialog")).toHaveTextContent("सहमति कैसे वापस लें");
+  expect(screen.getByRole("dialog")).not.toHaveTextContent("अभी समीक्षा करें");
   await user.click(button("बंद करें"));
   await user.click(button("जाँच शुरू करें"));
   expect(screen.getByRole("alert")).toHaveTextContent("सहमति दें");
@@ -386,7 +420,11 @@ test("Hindi consent, help and feedback use the selected language", async () => {
     Response.json({
       token,
       session_ttl_seconds: 120,
-      prompt: { ...prompt("आपको क्या परेशानी है?"), language: "hi" },
+      prompt: {
+        ...prompt("नमस्ते! आपका नाम क्या है?", "name", ["छोड़ें"]),
+        language: "hi",
+        interview: true,
+      },
     }),
   );
   await user.click(screen.getByRole("checkbox"));
@@ -397,7 +435,8 @@ test("Hindi consent, help and feedback use the selected language", async () => {
       body: '{"consent":true,"language":"hi","interview":true}',
     }),
   );
-  expect(screen.getByRole("log")).toHaveTextContent("आपको क्या परेशानी है?");
+  expect(screen.getByRole("log")).toHaveTextContent("नमस्ते! आपका नाम क्या है?");
+  expect(button("छोड़ें")).toBeEnabled();
   await user.click(button("फ़ीडबैक"));
   expect(screen.getByRole("radio", { name: "5 स्टार" })).toBeVisible();
   expect(button("फ़ीडबैक भेजें")).toBeDisabled();

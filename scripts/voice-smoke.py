@@ -135,15 +135,12 @@ def exercise(origin, clip, full=False):
         check(turn("one week")["field"] == "severity", "Expected blurred vision severity")
         check(turn("4")["field"] == "frequency", "Expected blurred vision frequency")
         review = turn("Rarely")
-        # History questions depend on previous answers. Follow the actual prompt so
-        # declining optional details can never put a name into the wrong field.
-        profile = {"name": "Meera", "age": "35", "gender": "Female"}
         for _ in range(14):
             field = review["field"]
             if field == "review":
                 break
-            check(field in {*profile, "followup"}, f"Unexpected interview field {field}")
-            review = turn(profile.get(field, "Skip"))
+            check(field == "followup", f"Unexpected interview field {field}")
+            review = turn("Skip")
         check(review["field"] == "review" and "Meera" in review["text"], "Incomplete review")
         doctor = login("doctor")
         try:
@@ -181,6 +178,11 @@ def exercise(origin, clip, full=False):
     session = call("sessions", {"consent": True, "language": "en"})
     token = session["token"]
     try:
+        prompt = session["prompt"]
+        for field, answer in (("name", "Meera"), ("age", "35"), ("gender", "Female")):
+            check(prompt["field"] == field and "Skip" in prompt["choices"], f"Expected {field}")
+            prompt = turn(answer)
+        check(prompt["field"] == "symptoms", "Expected symptom question")
         start = perf_counter()
         draft = call("speech/transcribe", clip)
         elapsed = perf_counter() - start
@@ -190,7 +192,7 @@ def exercise(origin, clip, full=False):
             "Meera's normalized words did not match",
         )
         check(
-            call("language", {"language": "en"}) == session["prompt"],
+            call("language", {"language": "en"}) == prompt,
             "Draft advanced intake",
         )
         print(

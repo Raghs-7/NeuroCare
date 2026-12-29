@@ -22,8 +22,15 @@ def start(client, *, interview=True):
     result = client.post(f"{API}/sessions", json={"consent": True, "interview": interview})
     assert result.status_code == 201
     assert result.headers["cache-control"] == "no-store"
-    assert result.json()["prompt"]["field"] == "symptoms"
-    return {"Authorization": "Bearer " + result.json()["token"]}
+    prompt = result.json()["prompt"]
+    headers = {"Authorization": "Bearer " + result.json()["token"]}
+    if interview:
+        assert "Hello" in prompt["text"]
+        for field in ("name", "age", "gender"):
+            assert prompt["field"] == field and "Skip" in prompt["choices"]
+            prompt = send(client, headers, "Skip").json()
+    assert prompt["field"] == "symptoms"
+    return headers
 
 
 def send(client, headers, text, turn_id=None):
@@ -196,6 +203,8 @@ async def test_deleted_visit_cannot_be_resurrected_by_delayed_model():
     ):
         token = (await client.post(f"{API}/sessions", json={"consent": True})).json()["token"]
         headers = {"Authorization": f"Bearer {token}"}
+        for _ in range(3):
+            await send(client, headers, "Skip")
         body = {"turn_id": str(uuid4()), "text": "Ground is moving"}
         async with asyncio.timeout(2):
             result = await client.post(f"{API}/turns", headers=headers, json=body)

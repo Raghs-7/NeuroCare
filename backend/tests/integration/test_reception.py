@@ -18,6 +18,8 @@ def kiosk():
     with TestClient(create_app(extractor=UnexpectedModel())) as client:
         session = client.post("/api/v1/sessions", json={"consent": True}).json()
         client.headers["Authorization"] = "Bearer " + session["token"]
+        for field in ("age", "gender", "symptoms"):
+            assert say(client, "Skip")["field"] == field
         yield client
 
 

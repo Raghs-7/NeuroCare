@@ -24,10 +24,17 @@ def start(client, **preferences):
     assert result.status_code == 201
     session = result.json()
     assert session["prompt"]["language"] == preferences.get("language", "en")
-    assert session["prompt"]["field"] == "symptoms"
+    patient = {"Authorization": "Bearer " + session["token"]}
+    prompt = session["prompt"]
+    if prompt["interview"]:
+        skip = "छोड़ें" if prompt["language"] == "hi" else "Skip"
+        for field in ("name", "age", "gender"):
+            assert prompt["field"] == field and skip in prompt["choices"]
+            prompt = turn(client, patient, skip)
+    assert prompt["field"] == "symptoms"
     if preferences.get("language") == "hi":
-        assert "तकलीफ़" in session["prompt"]["text"]
-    return {"Authorization": "Bearer " + session["token"]}
+        assert "तकलीफ़" in prompt["text"]
+    return patient
 
 
 def turn(client, patient, text):
@@ -43,6 +50,29 @@ def switch(client, patient, language):
     assert result.status_code == 200
     assert result.json()["language"] == language
     return result.json()
+
+
+def test_hinglish_profile_and_clinical_turns_survive_language_changes(client):
+    session = client.post(f"{API}/sessions", json={"consent": True}).json()
+    patient = {"Authorization": "Bearer " + session["token"]}
+    assert turn(client, patient, "Mera naam Ravi hai")["field"] == "age"
+    assert "उम्र" in switch(client, patient, "hi")["text"]
+    assert turn(client, patient, "Meri umar 32 saal hai")["field"] == "gender"
+    assert turn(client, patient, "skip karo")["field"] == "symptoms"
+    assert turn(client, patient, "Mujhe sar dard hai")["field"] == "duration"
+    assert turn(client, patient, "teen din se")["field"] == "severity"
+    review = turn(client, patient, "Bas itna hi.")
+    assert review["field"] == "review" and "Edit" in review["choices"]
+    assert "Headache — 3 days" in review["text"] and "Gender" not in review["text"]
+    assert "Name — Ravi" in review["text"] and "Age — 32" in review["text"]
+
+
+def test_emergency_during_profile_interrupts_before_the_next_question(client):
+    session = client.post(f"{API}/sessions", json={"consent": True}).json()
+    patient = {"Authorization": "Bearer " + session["token"]}
+    assert turn(client, patient, "Skip")["field"] == "age"
+    prompt = turn(client, patient, "Mujhe achanak sir dard hua")
+    assert prompt["urgent"] and prompt["complete"] and not prompt["preparation"]
 
 
 def test_hindi_headache_then_english_duration_keeps_the_same_symptom(client):

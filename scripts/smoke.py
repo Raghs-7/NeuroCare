@@ -19,11 +19,15 @@ def call(path, body=None, token=None, method="POST"):
 
 
 def screen(answers):
-    token = call("v1/sessions", {"consent": True})["token"]
+    session = call("v1/sessions", {"consent": True})
+    token = session["token"]
     try:
+        prompt = session["prompt"]
+        assert prompt["field"] == "name" and "Skip" in prompt["choices"]
         for text, expected in answers:
             prompt = call("v1/turns", {"text": text, "turn_id": str(uuid4())}, token)
             assert prompt["field"] == expected, (text, prompt)
+            assert not {"Review now", "अभी समीक्षा करें"}.intersection(prompt["choices"])
         return prompt
     finally:
         call("v1/sessions", token=token, method="DELETE")
@@ -33,6 +37,9 @@ if __name__ == "__main__":
     assert call("health", method="GET")["status"] == "ok"
     review = screen(
         [
+            ("Ravi", "age"),
+            ("35", "gender"),
+            ("Male", "symptoms"),
             ("I have been having frequent headaches and dizziness.", "frequency"),
             ("3 times per week", "severity"),
             ("7/10", "duration"),
@@ -40,19 +47,28 @@ if __name__ == "__main__":
             ("A few days", "severity"),
             ("5", "frequency"),
             ("Occasionally", "followup"),
-            ("Review now", "review"),
+            ("finish", "review"),
         ]
     )
-    assert all(x in review["text"] for x in ["Headache", "3 times per week", "7/10", "Dizziness"])
+    assert all(
+        x in review["text"]
+        for x in ["Ravi", "35", "Male", "Headache", "3 times per week", "7/10", "Dizziness"]
+    )
     assert screen([("My face is drooping", "complete")])["urgent"]
+    skip_profile = [("Skip", "age"), ("Skip", "gender"), ("Skip", "symptoms")]
     switched = screen(
-        [("मुझे सिर दर्द हो रहा है।", "duration"), ("It's been three days now.", "severity")]
+        [
+            *skip_profile,
+            ("मुझे सिर दर्द हो रहा है।", "duration"),
+            ("It's been three days now.", "severity"),
+        ]
     )
     assert switched["language"] == "en" and "headache" in switched["text"]
     story = screen(
         [
+            *skip_profile,
             ("My palms feel as if little motors are running under my skin.", "followup"),
-            ("Review now", "review"),
+            ("finish", "review"),
         ]
     )
     assert "motors" in story["text"] and story["preparation"]

@@ -50,6 +50,9 @@ def exercise():
         return prompt
 
     try:
+        for field in ("age", "gender", "symptoms"):
+            prompt = say("Skip")
+            assert prompt["field"] == field
         say(
             "Whenever I wake up my head feels really heavy and sometimes I feel like the whole room is moving. This has been happening for almost two months."
         )
@@ -57,7 +60,7 @@ def exercise():
         say("I think it was Vertin 16. I took it for a week.")
         say("The spinning stopped but the heaviness was still there.")
         say("After four or five days the spinning started again.")
-        review = say("Review now")
+        review = say("finish")
         assert review["preparation"] and "Vertin 16" in review["text"]
         doctor = call("auth/login", {"username": "doctor", "password": password})["access_token"]
         existing = {r["id"] for r in call("reports", token=doctor)}

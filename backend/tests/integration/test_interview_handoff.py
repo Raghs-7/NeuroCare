@@ -48,7 +48,9 @@ def begin(client):
     result = client.post(f"{API}/sessions", json={"consent": True, "interview": True})
     assert result.status_code == 201
     assert result.json()["prompt"]["interview"]
-    return bearer(result.json()["token"])
+    patient = bearer(result.json()["token"])
+    assert send(client, patient, "Skip", "Skip", "Skip")["field"] == "symptoms"
+    return patient
 
 
 def send(client, patient, *messages):
@@ -68,13 +70,44 @@ def pdf_text(client, doctor, path):
     return " ".join(" ".join(page.extract_text() for page in pages).split())
 
 
+def test_profile_and_symptoms_are_reviewed_together_before_handoff(clinic):
+    client, doctor, _ = clinic
+    session = client.post(f"{API}/sessions", json={"consent": True, "language": "hi"}).json()
+    patient = bearer(session["token"])
+    prompt = session["prompt"]
+    assert "नमस्ते" in prompt["text"]
+    for field, text in [
+        ("name", "मेरा नाम मीरा है।"),
+        ("age", "१२१"),
+        ("age", "मेरी उम्र ३५ साल है।"),
+        ("gender", "महिला"),
+        ("symptoms", "मुझे तीन दिन से सिर दर्द है।"),
+        ("severity", "समाप्त करें।"),
+    ]:
+        assert prompt["field"] == field
+        assert not prompt["preparation"] and "अभी समीक्षा करें" not in prompt["choices"]
+        prompt = send(client, patient, text)
+    assert prompt["field"] == "review" and "बदलें" in prompt["choices"]
+    assert all(item in prompt["text"] for item in ("मीरा", "35", "महिला", "सिर दर्द", "3 दिन"))
+    assert send(client, patient, "बदलें", "उम्र", "123")["field"] == "age"
+    edited = send(client, patient, "३६")
+    assert edited["field"] == "review" and "उम्र — 36" in edited["text"]
+    assert client.get(REPORTS, headers=doctor).json() == []
+    assert send(client, patient, "पुष्टि करें")["complete"]
+    (entry,) = client.get(REPORTS, headers=doctor).json()
+    assert (entry["name"], entry["age"], entry["gender"]) == ("मीरा", 36, "Female")
+    report = client.get(f"{REPORTS}/{entry['id']}", headers=doctor).json()
+    assert report["symptoms"][0]["duration"] == "3 days"
+
+
 def test_unfamiliar_account_requires_confirmation_and_stays_out_of_queue(clinic):
     client, doctor, staff = clinic
     patient = begin(client)
     followup = send(client, patient, STORY)
     assert followup["limited"] and followup["field"] == "followup"
-    review = send(client, patient, "Review now")
+    review = send(client, patient, "finish")
     assert review["field"] == "review" and STORY in review["text"]
+    assert not any(label in review["text"] for label in ("Name —", "Age —", "Gender —"))
     assert client.get(REPORTS, headers=doctor).json() == []
     done = send(client, patient, "Confirm")
     assert done["complete"] and done["preparation"] == review["preparation"]
@@ -126,7 +159,7 @@ def visit(clinic, monkeypatch):
     client, doctor, _ = clinic
     monkeypatch.setattr(client.app.state.sessions, "reader", VisitReader())
     patient = begin(client)
-    review = send(client, patient, VisitReader.story, "Review now")
+    review = send(client, patient, VisitReader.story, "finish")
     assert review["field"] == "review"
     assert any("scan reports" in item for item in review["preparation"])
     return client, doctor, patient

@@ -33,6 +33,18 @@ PACKS = {
 }
 LANGUAGES = {"en", *PACKS}
 
+# Common Romanized answers use the same clinical terms as the Hindi pack.
+_HINGLISH = {
+    r"\bs[ai]r\s*(?:me(?:in)? )?dard\b": "headache",
+    r"\bchakk?ar\b": "dizziness",
+    r"\bachanak\b": "suddenly",
+    r"\bnahi(?:n)?\b": "absent",
+    r"\b(?:teen|tin)(?= din\b)": "3",
+    r"\bdo(?= din\b)": "2",
+    r"\bdin\b": "days",
+    r"\bhafte\b": "weeks",
+}
+
 
 def detect(text: str, previous: str) -> str:
     for code, pack in PACKS.items():
@@ -43,6 +55,9 @@ def detect(text: str, previous: str) -> str:
 
 def canonical(text: str, language: str, state: Intake, *, safety: bool = False) -> str:
     """Map localized responses onto the existing canonical vocabulary and units."""
+    if safety and state.interview:
+        for pattern, replacement in _HINGLISH.items():
+            text = re.sub(pattern, replacement, text, flags=re.I)
     pack = PACKS.get(language)
     if not pack:
         return text

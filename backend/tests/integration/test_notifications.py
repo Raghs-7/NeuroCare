@@ -70,6 +70,9 @@ async def answer(client, text):
 
 async def finish(client):
     for text in (
+        "Ravi",
+        "35",
+        "Male",
         "Headache",
         "today",
         "4",
@@ -81,9 +84,6 @@ async def finish(client):
         "Skip",
         "Skip",
         "No",
-        "Ravi",
-        "35",
-        "Male",
     ):
         result = await answer(client, text)
     assert result["field"] == "review"
