@@ -29,6 +29,7 @@ class Observation(BaseModel):
 class Interview(BaseModel):
     observations: list[Observation] = Field(default_factory=list)
     topic: str = "symptoms"
+    suggested: str | None = None
     handled: set[str] = Field(default_factory=set)
     denied: set[str] = Field(default_factory=set)
     declined: set[str] = Field(default_factory=set)

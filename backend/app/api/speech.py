@@ -47,15 +47,16 @@ async def recording(request: Request) -> bytes:
 
 @router.post("/transcribe")
 async def transcribe(request: Request, store: Store, token: Token, voice: Voice) -> Draft:
-    visit = store.get(token)
+    visit = await store.get(token)
+    version = visit.version
     at_prompt = visit.last
     if at_prompt and at_prompt.complete:
         raise HTTPException(409, "Screening has ended.")
     audio = await recording(request)
-    store.get(token)
+    if (await store.get(token)).version != version:
+        raise HTTPException(409, "The question changed. Please record again.")
     recognized = await voice.transcribe(audio, visit.language)
-    store.get(token)
-    if visit.last is not at_prompt:
+    if (await store.get(token)).version != version:
         raise HTTPException(409, "The question changed. Please record again.")
     text = recognized.text.strip()
     language = detect(text, visit.language)
@@ -77,13 +78,13 @@ async def transcribe(request: Request, store: Store, token: Token, voice: Voice)
 
 @router.post("/synthesize", response_class=Response)
 async def synthesize(store: Store, token: Token, voice: Voice) -> Response:
-    visit = store.get(token)
+    visit = await store.get(token)
+    version = visit.version
     at_prompt = visit.last
     prompt = at_prompt or localize(opening(), visit.intake, visit.language)
     # Only speak the question at review. A public kiosk must not announce the answers.
     text = prompt.text.split("\n", 1)[0] if prompt.field == "review" else prompt.text
     audio = await voice.synthesize(text, visit.language)
-    store.get(token)
-    if visit.last is not at_prompt:
+    if (await store.get(token)).version != version:
         raise HTTPException(409, "Question changed.")
     return Response(audio, media_type="audio/wav")

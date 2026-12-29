@@ -9,8 +9,18 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.encryption import RecordCipher
 from app.core.security import Actor
-from app.db.models import Appointment, AuditEvent, ClinicalRecord, ConsentRecord, Rating, User, now
+from app.db.models import (
+    Appointment,
+    AuditEvent,
+    ClinicalRecord,
+    ConsentRecord,
+    OutboxEvent,
+    Rating,
+    User,
+    now,
+)
 from app.schemas import Feedback
+from app.services.outbox import APPOINTMENTS, REPORTS
 from app.services.reports import Report, ReportSummary
 
 
@@ -31,9 +41,21 @@ def _purpose(row: ClinicalRecord) -> str:
 
 
 class ReportQueue:
-    def __init__(self, db: async_sessionmaker[AsyncSession], cipher: RecordCipher) -> None:
+    def __init__(
+        self,
+        db: async_sessionmaker[AsyncSession],
+        cipher: RecordCipher,
+        *,
+        outbox_mode: str = "off",
+    ) -> None:
         self.db = db
         self.cipher = cipher
+        self.background = outbox_mode != "off"
+
+    def _invalidate_after_delete(self, db: AsyncSession) -> None:
+        # Withdrawal may remove both a booking and a report. These hints carry no links.
+        if self.background:
+            db.add_all([OutboxEvent(kind=REPORTS), OutboxEvent(kind=APPOINTMENTS)])
 
     async def accept(
         self, visit: UUID, at: datetime, *, hosted: bool = False, interview: bool = False
@@ -49,6 +71,20 @@ class ReportQueue:
             )
             db.add(event(Actor(visit, "patient"), "consent.accept", visit))
 
+    async def visit_status(self, visit: UUID) -> bytes | None:
+        """Use the consent and report transaction as authority after a cache outage."""
+        async with self.db() as db:
+            row = (
+                await db.execute(
+                    select(ConsentRecord.id, ClinicalRecord.turn_key)
+                    .outerjoin(ClinicalRecord)
+                    .where(ConsentRecord.id == visit, ConsentRecord.expires_at > now())
+                )
+            ).one_or_none()
+            if row is None:
+                raise HTTPException(401, "Visit has expired.")
+            return row[1]
+
     async def end(self, visit: UUID, *, withdraw: bool) -> None:
         async with self.db.begin() as db:
             query = delete(ConsentRecord).where(ConsentRecord.id == visit)
@@ -57,7 +93,9 @@ class ReportQueue:
                     ~select(ClinicalRecord.id).where(ClinicalRecord.consent_id == visit).exists(),
                     ~select(Appointment.id).where(Appointment.consent_id == visit).exists(),
                 )
-            await db.execute(query)
+            removed = await db.scalar(query.returning(ConsentRecord.id))
+            if removed and withdraw:
+                self._invalidate_after_delete(db)
             db.add(
                 event(
                     Actor(visit, "patient"),
@@ -73,23 +111,50 @@ class ReportQueue:
                 .where(ConsentRecord.expires_at <= now())
                 .returning(ConsentRecord.id)
             )
-            for record in removed:
+            expired = removed.all()
+            if expired:
+                self._invalidate_after_delete(db)
+            for record in expired:
                 db.add(event(None, "consent.expire", record))
+            await db.execute(
+                delete(OutboxEvent).where(OutboxEvent.created_at < now() - timedelta(days=1))
+            )
             await db.execute(delete(AuditEvent).where(AuditEvent.at < now() - timedelta(days=30)))
 
-    async def add(self, visit: UUID, report: Report) -> None:
+    async def add(self, visit: UUID, report: Report, *, turn_key: bytes | None = None) -> None:
         async with self.db.begin() as db:
+            active = await db.scalar(
+                select(ConsentRecord.id)
+                .where(ConsentRecord.id == visit, ConsentRecord.expires_at > now())
+                .with_for_update()
+            )
+            if active is None:
+                raise HTTPException(401, "Visit has expired.")
+            if turn_key is not None:
+                prior = await db.scalar(
+                    select(ClinicalRecord).where(ClinicalRecord.consent_id == visit)
+                )
+                if prior:
+                    if prior.turn_key == turn_key:
+                        return
+                    raise HTTPException(409, "Screening has ended.")
             doctor = await db.scalar(
                 select(User.id).where(
                     User.username == "doctor", User.role == "doctor", User.active.is_(True)
                 )
             )
             row = ClinicalRecord(
-                id=report.id, consent_id=visit, doctor_id=doctor, created_at=report.created_at
+                id=report.id,
+                consent_id=visit,
+                doctor_id=doctor,
+                created_at=report.created_at,
+                turn_key=turn_key,
             )
             row.ciphertext = self.cipher.seal(report.id, _purpose(row), report.model_dump_json())
             db.add(row)
             db.add(event(Actor(visit, "patient"), "report.create", report.id))
+            if self.background:
+                db.add(OutboxEvent(kind=REPORTS))
 
     async def feedback(self, visit: UUID, feedback: Feedback) -> None:
         async with self.db.begin() as db:
@@ -139,6 +204,8 @@ class ReportQueue:
                     row.ciphertext = self.cipher.seal(
                         row.id, _purpose(row), report.model_dump_json()
                     )
+                    if self.background:
+                        db.add(OutboxEvent(kind=REPORTS))
                 db.add(event(actor, action, record))
                 return report
             db.add(event(actor, action, record, "denied"))
@@ -153,6 +220,8 @@ class ReportQueue:
                 .returning(ConsentRecord.id)
             )
             db.add(event(actor, "report.delete", record, "success" if removed else "denied"))
+            if removed:
+                self._invalidate_after_delete(db)
         if removed is None:
             raise HTTPException(404, "Report not found.")
 

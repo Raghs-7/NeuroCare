@@ -64,8 +64,8 @@ async def logout(
     async with request.app.state.db() as db:
         try:
             token = credentials.credentials if credentials else ""
-            actor = security.verify(token)
-            security.revoke(token)
+            actor = await security.verify(token)
+            await security.revoke(token)
         except HTTPException:
             await _event(db, "logout", None)
             raise

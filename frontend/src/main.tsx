@@ -1,10 +1,15 @@
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/dm-sans/wght.css";
 import "@fontsource-variable/noto-sans-devanagari/wght.css";
 import "./style.css";
-import { Kiosk } from "./features/kiosk/Kiosk";
-import { Portal } from "./features/team/Portal";
+
+const Kiosk = lazy(() =>
+  import("./features/kiosk/Kiosk").then(({ Kiosk }) => ({ default: Kiosk })),
+);
+const Portal = lazy(() =>
+  import("./features/team/Portal").then(({ Portal }) => ({ default: Portal })),
+);
 
 const path = window.location.pathname.replace(/\/$/, "");
 const area = path === "/doctor" ? "doctor" : path === "/staff" ? "staff" : null;
@@ -15,5 +20,9 @@ if (area)
       : "NeuroCare · Staff dashboard";
 
 createRoot(document.getElementById("root")!).render(
-  <StrictMode>{area ? <Portal area={area} /> : <Kiosk />}</StrictMode>,
+  <StrictMode>
+    <Suspense fallback={<p role="status">Loading…</p>}>
+      {area ? <Portal area={area} /> : <Kiosk />}
+    </Suspense>
+  </StrictMode>,
 );

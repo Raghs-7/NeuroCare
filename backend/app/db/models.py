@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Uuid
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -58,6 +58,7 @@ class ClinicalRecord(Base):
     created_at: Mapped[datetime] = mapped_column(index=True)
     reviewed_at: Mapped[datetime | None]
     ciphertext: Mapped[bytes]
+    turn_key: Mapped[bytes | None]
 
 
 class Rating(Base):
@@ -82,3 +83,33 @@ class Appointment(Base):
     )
     starts_at: Mapped[datetime] = mapped_column(unique=True)
     confirmed: Mapped[bool] = mapped_column(default=False)
+
+
+class OutboxEvent(Base):
+    """One durable work item and delivery receipt. No free-form payload column."""
+
+    __tablename__ = "outbox"
+    __table_args__ = (
+        UniqueConstraint("report_id", "channel", name="one_notice_per_channel"),
+        CheckConstraint(
+            "(kind = 'notices.requested.v1' AND report_id IS NOT NULL AND channel IS NOT NULL "
+            "AND channel IN ('email','whatsapp')) OR "
+            "(kind IN ('reports.queue_changed.v1','appointments.changed.v1') "
+            "AND report_id IS NULL AND channel IS NULL)",
+            name="outbox_work_scope",
+        ),
+        Index("ix_outbox_ready", "status", "available_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    work_ref: Mapped[UUID] = mapped_column(default=uuid4, unique=True)
+    kind: Mapped[str] = mapped_column(String(48))
+    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
+    available_at: Mapped[datetime] = mapped_column(default=now)
+    attempts: Mapped[int] = mapped_column(default=0)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    # Local delivery data. The opaque work reference alone cannot authorize a send.
+    report_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("clinical_records.id", ondelete="CASCADE")
+    )
+    channel: Mapped[str | None] = mapped_column(String(16))

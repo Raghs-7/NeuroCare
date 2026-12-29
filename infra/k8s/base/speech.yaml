@@ -1,0 +1,58 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: speech
+spec:
+  strategy: {type: Recreate}
+  replicas: 1
+  selector:
+    matchLabels: {app: speech}
+  template:
+    metadata:
+      labels: {app: speech}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: speech
+          image: neurocare-speech:v1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 500m, memory: 512Mi}
+            limits: {memory: 3Gi}
+          volumeMounts:
+            - {name: weights, mountPath: /models, readOnly: true}
+          readinessProbe:
+            httpGet: {path: /health, port: 8001}
+            timeoutSeconds: 5
+      volumes:
+        - name: weights
+          persistentVolumeClaim: {claimName: speech-models}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: speech
+spec:
+  selector: {app: speech}
+  ports:
+    - {port: 8001, targetPort: 8001, name: tcp}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: speech-models
+  labels: {stage: prepare}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests: {storage: 2Gi}

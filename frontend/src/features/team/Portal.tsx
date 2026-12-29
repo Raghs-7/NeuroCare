@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useState,
   useCallback,
   useEffect,
@@ -12,17 +14,20 @@ import {
   Stethoscope,
   PanelsTopLeft,
 } from "lucide-react";
-import {
-  login,
-  logout,
-  authorized,
-  RequestError,
-  type Access,
-} from "../../api/team";
-import { reports } from "../doctor/api";
-import { Operations } from "../staff/Operations";
-import { Dashboard } from "../doctor/Dashboard";
+import { login, logout, teamClient, type Access } from "../../api/team";
+import { RequestError } from "../../api/transport";
 import "../doctor/doctor.css";
+
+const Dashboard = lazy(() =>
+  import("../doctor/Dashboard").then(({ Dashboard }) => ({
+    default: Dashboard,
+  })),
+);
+const Operations = lazy(() =>
+  import("../staff/Operations").then(({ Operations }) => ({
+    default: Operations,
+  })),
+);
 
 type Area = "doctor" | "staff";
 
@@ -143,12 +148,8 @@ export function Portal({ area }: { area: Area }) {
   }, [access]);
 
   const api = useMemo(
-    () => access && authorized(access.access_token, expire),
+    () => access && teamClient(access, expire),
     [access, expire],
-  );
-  const clinical = useMemo(
-    () => api && area === "doctor" && reports(api),
-    [api, area],
   );
   const signOut = useCallback(() => {
     if (!access) return;
@@ -208,10 +209,14 @@ export function Portal({ area }: { area: Area }) {
           </nav>
         </div>
       </header>
-      {clinical ? (
-        <Dashboard api={clinical} />
-      ) : api && access ? (
-        <Operations api={api} admin={access.role === "admin"} />
+      {api && access ? (
+        <Suspense fallback={<p role="status">Loading dashboard…</p>}>
+          {area === "doctor" ? (
+            <Dashboard client={api} />
+          ) : (
+            <Operations api={api} admin={access.role === "admin"} />
+          )}
+        </Suspense>
       ) : (
         <SignIn
           area={area}

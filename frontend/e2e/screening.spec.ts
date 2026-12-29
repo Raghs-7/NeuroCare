@@ -38,6 +38,19 @@ test("Ravi reviews and corrects a multi-symptom screening", async ({
   await expect(page.getByRole("log")).toContainText("When did your headache");
   for (const text of ["three days", "a few days", "4", "Occasionally"])
     await answer(page, text);
+  // A connected laptop can prioritize one of the four approved follow-ups.
+  const current = page.locator(".current-turn");
+  const suggested = /changed since|last each time|bring it on|daily life/;
+  await expect(current).toContainText(
+    /doctor|changed since|last each time|bring it on|daily life/,
+  );
+  if (suggested.test(await current.innerText())) {
+    await expect(page.getByRole("button", { name: "Review now" })).toHaveCount(
+      0,
+    );
+    await expect(page.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    await page.getByRole("button", { name: "Skip" }).click();
+  }
   for (const topic of [
     "doctor",
     "medicines",

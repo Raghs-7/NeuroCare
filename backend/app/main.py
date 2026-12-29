@@ -1,11 +1,15 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
+from time import monotonic
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from redis.exceptions import RedisError
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -18,9 +22,10 @@ from app.api.routes import router
 from app.api.speech import router as speech_router
 from app.core.config import Settings
 from app.core.encryption import RecordCipher, RecordIntegrityError
+from app.core.metrics import registry, requests
 from app.core.security import Security
 from app.db.engine import make_engine
-from app.db.models import Base
+from app.db.models import Base, ConsentRecord
 from app.providers.extraction import Extractor, HostedExtractor, OllamaExtractor, RulesOnly
 from app.providers.history import HistoryReader, Reader
 from app.providers.speech import LocalSpeech, SpeechUnavailable
@@ -28,13 +33,14 @@ from app.services.queue import ReportQueue
 from app.services.sessions import SessionError, Sessions
 
 
-async def expire_visits(sessions: Sessions) -> None:
+async def expire_visits(sessions: Sessions, *, external_maintenance: bool = False) -> None:
     while True:
         await asyncio.sleep(30)
         sessions.cleanup()
         sessions.security.cleanup()
-        with suppress(SQLAlchemyError):
-            await sessions.reports.cleanup()
+        if not external_maintenance:
+            with suppress(SQLAlchemyError):
+                await sessions.reports.cleanup()
 
 
 def create_app(
@@ -50,7 +56,7 @@ def create_app(
         async with (
             httpx.AsyncClient(
                 base_url=str(config.ollama_url),
-                timeout=config.inference_timeout,
+                timeout=httpx.Timeout(config.inference_timeout, connect=2),
                 trust_env=False,
             ) as client,
             httpx.AsyncClient(
@@ -61,6 +67,9 @@ def create_app(
             provider: Extractor
             if extractor is not None:
                 provider = extractor
+            elif config.structured_inference:
+                # The legacy form only sends unrecognized free text to its extractor.
+                provider = RulesOnly()
             elif config.provider == "ollama":
                 provider = OllamaExtractor(client, config.ollama_model, config.inference_timeout)
             elif config.provider == "hosted":
@@ -74,16 +83,18 @@ def create_app(
                 )
             else:
                 provider = RulesOnly()
+            security = Security(config)
             engine = make_engine(config)
             try:
+                await security.ready()
                 if config.in_memory:
                     async with engine.begin() as connection:
                         await connection.run_sync(Base.metadata.create_all)
                 factory = async_sessionmaker(engine, expire_on_commit=False)
-                security = Security(config)
-                async with factory.begin() as db:
-                    await security.seed(db)
-                queue = ReportQueue(factory, RecordCipher(config))
+                if not config.external_maintenance:
+                    async with factory.begin() as db:
+                        await security.seed(db)
+                queue = ReportQueue(factory, RecordCipher(config), outbox_mode=config.outbox_mode)
                 store = Sessions(
                     provider,
                     config.session_ttl_seconds,
@@ -98,7 +109,9 @@ def create_app(
                 app.state.security = security
                 app.state.pdf_limit = asyncio.Semaphore(2)
                 app.state.settings = config
-                cleaner = asyncio.create_task(expire_visits(store))
+                cleaner = asyncio.create_task(
+                    expire_visits(store, external_maintenance=config.external_maintenance)
+                )
                 try:
                     yield
                 finally:
@@ -106,6 +119,7 @@ def create_app(
                     with suppress(asyncio.CancelledError):
                         await cleaner
             finally:
+                await security.aclose()
                 await engine.dispose()
 
     app = FastAPI(title="Neurology OPD", version="0.1.0", lifespan=lifespan)
@@ -114,13 +128,17 @@ def create_app(
     async def protect(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        started = monotonic()
         response = await call_next(request)
+        endpoint = getattr(request.scope.get("endpoint"), "__name__", "unknown")
+        requests.labels(endpoint, str(response.status_code)).observe(monotonic() - started)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
 
     @app.exception_handler(SQLAlchemyError)
     @app.exception_handler(RecordIntegrityError)
+    @app.exception_handler(RedisError)
     async def storage_error(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse(
             {"detail": "Record unavailable. Please contact staff."}, status_code=503
@@ -150,6 +168,20 @@ def create_app(
             "provider": config.provider,
             "storage": "memory" if config.in_memory else "postgresql",
         }
+
+    @app.get("/internal/ready", include_in_schema=False)
+    async def ready() -> Response:
+        try:
+            async with asyncio.timeout(2), app.state.db() as db:
+                await db.execute(select(ConsentRecord.id).limit(1))
+                await app.state.security.ready()
+        except (TimeoutError, SQLAlchemyError, RedisError, RuntimeError):
+            return Response(status_code=503)
+        return Response(status_code=204)
+
+    @app.get("/internal/metrics", include_in_schema=False)
+    async def metrics() -> Response:
+        return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
 
     app.include_router(router)
     app.include_router(reception_router)

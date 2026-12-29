@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" role="img" aria-labelledby="title desc">
+  <title id="title">NeuroCare proposed request and event architecture</title>
+  <desc id="desc">Three React portals use a single HTTPS entry point. A FastAPI application calls a private speech worker, PostgreSQL and a laptop model through WireGuard. PostgreSQL holds the outbox for a background worker. An optional Kafka relay and independent consumers can replace direct dispatch later.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#087b71"/></marker>
+    <marker id="event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#7354ac"/></marker>
+    <style>
+      text { font-family: 'DejaVu Sans', Arial, sans-serif; fill: #132f44 }
+      .title { font-size: 29px; font-weight: 700 }
+      .label { font-size: 13px; font-weight: 700; letter-spacing: 1.5px; fill: #496073 }
+      .name { font-size: 20px; font-weight: 700 }
+      .body { font-size: 16px; fill: #3a5467 }
+      .small { font-size: 14px; fill: #405b6b }
+      .route { font-size: 16px; font-family: 'DejaVu Sans Mono', monospace; fill: #087168; font-weight: 700 }
+      .box { fill: #fff; stroke: #bdcfd8; stroke-width: 1.5 }
+      .now { fill: none; stroke: #087b71; stroke-width: 2.5; marker-end: url(#arrow) }
+      .later { fill: none; stroke: #7354ac; stroke-dasharray: 7 5; stroke-width: 2.5; marker-end: url(#event) }
+      .sub { fill: #634196; font-size: 14px; font-weight: 700 }
+    </style>
+  </defs>
+  <rect width="1200" height="800" rx="18" fill="#f6f9fb"/>
+  <text x="32" y="38" class="label">NEUROCARE   /   PROPOSED ARCHITECTURE</text>
+  <text x="32" y="81" class="title">From patient intake to handoff</text>
+  <path class="now" d="M733 70h38"/><text x="783" y="75" class="small">Request</text>
+  <path class="later" d="M896 70h38"/><text x="946" y="75" class="small">Background work</text>
+  <path d="M32 104H1168" stroke="#c6d6dd"/>
+  <text x="32" y="139" class="label">BROWSER</text>
+  <text x="392" y="139" class="label">CLOUD VM   /   COMPOSE OR K3S</text>
+  <text x="858" y="139" class="label">PRIVATE CONNECTIONS</text>
+
+  <rect class="box" x="32" y="158" width="275" height="403" rx="14"/>
+  <text x="54" y="193" class="name">React + TypeScript</text>
+  <text x="54" y="219" class="body">One app, three routes</text>
+  <path d="M54 241H284M54 456H284" stroke="#d1dfe6"/>
+  <text x="54" y="273" class="route">/</text>
+  <text x="54" y="297" class="body">Intake and reception</text>
+  <text x="54" y="340" class="route">/doctor</text>
+  <text x="54" y="364" class="body">Assigned reports and PDF</text>
+  <text x="54" y="407" class="route">/staff</text>
+  <text x="54" y="431" class="body">Operations and admin</text>
+  <text x="54" y="492" class="label">IN MEMORY ONLY</text>
+  <text x="54" y="521" class="body">Drafts, tokens and</text>
+  <text x="54" y="543" class="body">active conversation</text>
+
+  <path class="now" d="M307 204H390"/>
+  <text x="348" y="192" class="small" text-anchor="middle">HTTPS</text>
+  <rect class="box" x="392" y="158" width="360" height="79" rx="14"/>
+  <text x="414" y="190" class="name">TLS ingress → Nginx</text>
+  <text x="414" y="216" class="body">Static app and same-origin /api</text>
+  <path class="now" d="M572 237V269"/>
+  <rect x="392" y="271" width="360" height="170" rx="14" fill="#e0f3ee" stroke="#499b8d" stroke-width="1.5"/>
+  <text x="414" y="306" class="name">FastAPI · one worker initially</text>
+  <text x="414" y="336" class="body">Consent, roles and visit state</text>
+  <text x="414" y="361" class="body">Emergency checks before inference</text>
+  <text x="414" y="386" class="body">Interview, review and booking</text>
+  <text x="414" y="411" class="body">Reports, access checks and audit</text>
+  <path class="now" d="M572 441V474"/>
+  <rect class="box" x="392" y="476" width="360" height="85" rx="14"/>
+  <text x="414" y="508" class="name">Private speech worker</text>
+  <text x="414" y="536" class="body">Audio → editable draft · read aloud</text>
+
+  <path class="now" d="M752 316H856"/>
+  <text x="804" y="302" text-anchor="middle" class="small">WireGuard</text>
+  <rect class="box" x="858" y="158" width="310" height="188" rx="14"/>
+  <text x="880" y="190" class="label">YOUR LAPTOP   /   RTX 4050</text>
+  <text x="880" y="227" class="name">Ollama or llama.cpp</text>
+  <text x="880" y="257" class="body">Eligible clinical text only</text>
+  <text x="880" y="282" class="body">Private inference endpoint</text>
+  <text x="880" y="319" class="small">Offline → API uses local rules</text>
+
+  <path class="now" d="M752 406H856"/>
+  <text x="804" y="392" text-anchor="middle" class="small">SQL / TLS</text>
+  <rect class="box" x="858" y="374" width="310" height="187" rx="14"/>
+  <text x="880" y="411" class="name">PostgreSQL</text>
+  <text x="880" y="439" class="body">Consent and encrypted reports</text>
+  <text x="880" y="464" class="body">Bookings, feedback and audit</text>
+  <path d="M880 481H1146" stroke="#d1dfe6"/>
+  <text x="880" y="508" class="label">TRANSACTIONAL OUTBOX</text>
+  <text x="880" y="536" class="body">Commit jobs with their changes</text>
+
+  <path class="later" d="M1013 561V621"/>
+  <text x="32" y="601" class="label">AFTER COMMIT   /   NO CLINICAL TEXT IN EVENTS</text>
+  <rect class="box" x="858" y="623" width="310" height="112" rx="14"/>
+  <text x="880" y="657" class="name">Outbox worker</text>
+  <text x="880" y="686" class="body">Claim and dispatch jobs</text>
+  <text x="880" y="711" class="body">Directly or via a Kafka relay</text>
+  <path class="later" d="M858 679H755"/>
+  <rect x="392" y="623" width="360" height="112" rx="14" stroke-dasharray="6 4" stroke="#8868be" fill="#f2ecfb" stroke-width="1.5"/>
+  <text x="414" y="657" class="name">Apache Kafka</text>
+  <text x="414" y="686" class="body">Optional lab or scaled deployment</text>
+  <text x="414" y="711" class="body">Opaque event and work IDs only</text>
+  <path class="later" d="M392 679H310"/>
+  <rect class="box" x="32" y="623" width="275" height="112" rx="14"/>
+  <text x="54" y="657" class="name">Job handlers</text>
+  <text x="54" y="686" class="body">Opted-in generic notices</text>
+  <text x="54" y="711" class="body">Queue refresh hints</text>
+  <path class="later" d="M1013 735V767H169V738"/>
+  <rect x="441" y="751" width="298" height="30" fill="#f6f9fb"/>
+  <text x="590" y="772" text-anchor="middle" class="sub">Free VM · direct dispatch</text>
+</svg>

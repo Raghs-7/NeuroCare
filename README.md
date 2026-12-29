@@ -6,6 +6,10 @@ NeuroCare helps patients explain what brought them to a neurology visit. They ca
 
 ![NeuroCare patient kiosk with language selection and consent](docs/images/kiosk.png)
 
+## Deployment options
+
+Start on your laptop with the quick start below. The [deployment guide](docs/deployment.md) covers a separate web host with private laptop inference, verified PostgreSQL connections, K3s, Kafka, optional shared Redis state and local monitoring. The [architecture](docs/target-architecture.md) explains why the profiles differ. Use a dedicated lab for the [worker and Kafka tests](docs/outbox.md).
+
 ## Quick start
 
 Install Docker with Compose v2 or later, OpenSSL and Python 3 for the smoke checks. From the repository root, run
@@ -25,7 +29,7 @@ python3 scripts/voice-smoke.py
 
 Open [the patient kiosk](http://localhost:8080). The setup script creates a private, Git-ignored `.env` with random passwords for the database and three demo accounts, plus independent signing and encryption keys. It preserves existing nonempty values. Only the web server is published, bound to loopback by default. Change `OPD_PORT` in `.env` if 8080 is busy and pass the new base URL to the smoke test.
 
-The default interview uses [Llama 3.2 3B](https://ollama.com/library/llama3.2:3b) through Ollama. Use the model selected by `OPD_OLLAMA_MODEL` if you customized it. The [model comparison](docs/model-comparison.md) and full local interview check used Qwen2.5 3B Instruct with llama.cpp. The [provider guide](docs/architecture.md#local-inference) explains how to use your own local server. Downloading a model is separate from the container health check.
+Compose sends only recognized symptom labels to the model to prioritize a follow-up. API rules capture the rest of the history, with reduced extraction for unfamiliar wording. The default interview uses [Llama 3.2 3B](https://ollama.com/library/llama3.2:3b) through Ollama. Use the model selected by `OPD_OLLAMA_MODEL` if you customized it. The [model comparison](docs/model-comparison.md) and full local interview check used Qwen2.5 3B Instruct with llama.cpp. The [provider guide](docs/architecture.md#local-inference) explains how to use your own local server. Downloading a model is separate from the container health check.
 
 For a smaller download or a machine without enough memory for the model, start only the text application and database. This limited mode accepts unfamiliar descriptions for review, but cannot reliably separate several facts in one message.
 
@@ -70,13 +74,13 @@ Start the stack and download the base speech model first. This command uses a sy
 OPD_DOCTOR_PASSWORD="$(sed -n 's/^OPD_DOCTOR_PASSWORD=//p' .env)" python3 scripts/voice-smoke.py --full
 ```
 
-To run the [model-backed prior care check](scripts/interview-smoke.py) against a local instance with weights loaded, use the command below. It requires the local model to extract specific details. It fails if the server falls back to limited mode or omits the treatment, its partial effect or recurrence. The check uses synthetic data and withdraws consent afterward.
+The [model-backed prior care check](scripts/interview-smoke.py) is for the [native full-text benchmark](docs/architecture.md#local-inference) only. Use a synthetic local server with weights loaded. The test requires detailed extraction of treatment, partial effect and recurrence and withdraws consent afterward. For the label-only Compose and Kubernetes profiles use `scripts/smoke.py` and the [deployment checks](docs/deployment.md#5-verify-each-phase).
 
 ```sh
-OPD_DOCTOR_PASSWORD="$(sed -n 's/^OPD_DOCTOR_PASSWORD=//p' .env)" python3 scripts/interview-smoke.py
+OPD_DOCTOR_PASSWORD="$(sed -n 's/^OPD_DOCTOR_PASSWORD=//p' .env)" python3 scripts/interview-smoke.py http://127.0.0.1:8000
 ```
 
-The demo runs locally by default. [Email and WhatsApp](docs/notifications.md) can send a generic notice to a configured test destination after a separate opt-in. [Hosted extraction](docs/architecture.md#optional-hosted-inference) is also opt-in. The automated demo never requests either integration.
+The demo runs locally by default. [Email and WhatsApp](docs/notifications.md) can send a generic notice to a configured test destination after a separate opt-in. Compose and Kubernetes disable hosted extraction. The automated demo never requests external delivery.
 
 ## Architecture
 
@@ -93,15 +97,15 @@ flowchart LR
     Booking --> Staff[Staff and admin dashboard]
     Booking --> Database[(PostgreSQL)]
     Staff --> Audit[Activity and access log]
-    Engine -->|Clinical narrative| Local[Local structured reader]
-    Local --> Validate[Check quotations against patient input]
-    Validate --> Facts[Patient account and treatment history]
-    Engine -->|Explicit ratings and dates| Facts
+    Engine -->|Recognized symptom labels| Local[Laptop model]
+    Local -->|Validated topic only| Next
+    Engine -->|API capture| Facts[Patient account and treatment history]
     Facts --> Next[Prioritize relevant unanswered questions]
     Next --> Engine
     Engine --> Review[Review and correct]
     Review -->|Confirmed| Queue[Encrypted report snapshots]
     Queue --> Database
+    Database -->|Optional outbox| Worker[Direct worker or Kafka relay and consumers]
     Stop -->|Urgent| Queue
     Queue --> Doctor[Authenticated doctor dashboard]
     Doctor --> PDF[In-memory PDF]
@@ -117,7 +121,7 @@ Use Python 3.12, uv, Node 24 and npm. For PDF rendering, install Pango, HarfBuzz
 ```sh
 cd backend
 uv sync --locked
-uv run --env-file ../.env uvicorn app.main:app --reload --no-access-log
+OPD_LOCAL_ONLY=true OPD_STRUCTURED_INFERENCE=true uv run --env-file ../.env uvicorn app.main:app --reload --no-access-log
 ```
 
 ```sh

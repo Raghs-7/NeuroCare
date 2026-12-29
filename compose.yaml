@@ -30,6 +30,8 @@ services:
       OPD_PREVIOUS_KEYS:
       OPD_JWT_SECRET: ${OPD_JWT_SECRET:?Run ./scripts/setup-env.sh first}
       OPD_SPEECH_URL: http://speech:8001
+      OPD_LOCAL_ONLY: "true"
+      OPD_STRUCTURED_INFERENCE: "true"
       OPD_HOSTED_ENDPOINT:
       OPD_HOSTED_MODEL:
       OPD_HOSTED_TOKEN:

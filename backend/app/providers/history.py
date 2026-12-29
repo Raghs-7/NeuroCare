@@ -4,12 +4,19 @@ import asyncio
 import json
 import re
 from pathlib import Path
+from time import monotonic
 from typing import Literal, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import Settings
+from app.core.metrics import inference
+from app.providers.topics import NextTopic, suggest_topic
+from app.services.conversation import Intake
+from app.services.interview.state import Interview
+from app.services.languages import canonical, detect
+from app.services.screening import extract_symptoms
 
 type Kind = Literal[
     "complaint",
@@ -123,18 +130,70 @@ class HistoryReader:
         self.config = config
         self.instruction = INSTRUCTION + (EXAMPLES if examples else "")
         self._slots = asyncio.Semaphore(2)
+        self._failures = 0
+        self._retry_after = 0.0
+        self._probing = False
 
     async def read(self, text: str, topic: str, context: str) -> Reading | None:
         if self.config.provider == "rules":
             return None
+        labels = []
+        if self.config.structured_inference:
+            # Build the request from fixed vocabulary. No free text or history,
+            # including on the second-pass extractor. Keep the original in the API.
+            normalized = canonical(
+                text, detect(text, "en"), Intake(interview=Interview()), safety=True
+            )
+            labels = extract_symptoms(normalized)
+            if not labels:
+                inference.labels("rules").inc()
+                return None
+        if self._retry_after > monotonic() or self._probing:
+            inference.labels("open").inc()
+            return None
+        probe = self._retry_after > 0
+        if probe:
+            self._probing = True
         result = None
         try:
             async with asyncio.timeout(self.config.inference_timeout):
-                result = await self._extract(text, topic, context)
-                if result and context and self.config.provider != "hosted":
-                    await self._separate(result)
-        except TimeoutError:
+                if labels:
+                    async with self._slots:
+                        if self.config.laptop_gateway:
+                            response = await self.client.post(
+                                "/v1/next-topic", json={"symptoms": labels}, follow_redirects=False
+                            )
+                            response.raise_for_status()
+                            suggestion = NextTopic.model_validate_json(response.content)
+                        else:
+                            config = self.config
+                            url = (
+                                config.llamacpp_url
+                                if config.provider == "llamacpp"
+                                else config.ollama_url
+                            )
+                            suggestion = await suggest_topic(
+                                self.client, str(url), config.provider, config.ollama_model, labels
+                            )
+                        result = Reading(facts=[], ask=suggestion.ask)
+                else:
+                    result = await self._extract(text, topic, context)
+                    if result and context and self.config.provider != "hosted":
+                        await self._separate(result)
+        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
             pass
+        finally:
+            if probe:
+                self._probing = False
+        if result is None:
+            inference.labels("fallback").inc()
+            self._failures += 1
+            if self._failures >= 3:
+                self._retry_after = monotonic() + 30
+        else:
+            self._retry_after = 0
+            self._failures = 0
+            inference.labels("ok").inc()
         return result
 
     async def _separate(self, result: Reading) -> None:

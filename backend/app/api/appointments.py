@@ -28,7 +28,7 @@ class Reschedule(Slot):
 
 
 async def patient(store: Store, token: Token) -> Actor:
-    return Actor(store.get(token).id, "patient")
+    return Actor((await store.get(token)).id, "patient")
 
 
 async def calendar(request: Request) -> AsyncIterator[Calendar]:
@@ -40,7 +40,7 @@ async def calendar(request: Request) -> AsyncIterator[Calendar]:
     guard = state.schedule_lock if state.settings.in_memory else nullcontext()
     try:
         async with guard, state.db.begin() as db:
-            yield Calendar(db)
+            yield Calendar(db, outbox_mode=state.settings.outbox_mode)
     except IntegrityError:
         raise HTTPException(409, CONFLICT) from None
 

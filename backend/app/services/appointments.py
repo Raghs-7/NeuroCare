@@ -9,7 +9,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import Actor
-from app.db.models import Appointment, ConsentRecord, now
+from app.db.models import Appointment, ConsentRecord, OutboxEvent, now
+from app.services.outbox import APPOINTMENTS
 from app.services.queue import event
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -63,8 +64,9 @@ class TeamSchedule(BaseModel):
 
 
 class Calendar:
-    def __init__(self, db: AsyncSession) -> None:
+    def __init__(self, db: AsyncSession, *, outbox_mode: str = "off") -> None:
         self.db = db
+        self.background = outbox_mode != "off"
 
     async def _free(self, start: datetime, expiry: datetime) -> list[datetime]:
         slots = clinic_hours(start, expiry)
@@ -116,6 +118,8 @@ class Calendar:
         # The two UNIQUE constraints arbitrate concurrent reservations.
         await self.db.flush()
         self.db.add(event(actor, "appointment.reserve", row.id))
+        if self.background:
+            self.db.add(OutboxEvent(kind=APPOINTMENTS))
 
     async def update(
         self,
@@ -156,4 +160,6 @@ class Calendar:
             row.confirmed = False
             action = "appointment.reschedule"
         self.db.add(event(actor, action, row.id))
+        if self.background:
+            self.db.add(OutboxEvent(kind=APPOINTMENTS))
         await self.db.flush()

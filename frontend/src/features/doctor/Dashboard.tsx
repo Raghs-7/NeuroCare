@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   CircleCheck,
   ClipboardList,
@@ -6,7 +6,8 @@ import {
   Search,
   TriangleAlert,
 } from "lucide-react";
-import type { Reports, Summary } from "./api";
+import type { Client } from "../../api/transport";
+import { reports, type Summary } from "./api";
 import { timestamp } from "../team/timestamps";
 import { ReportDetail } from "./ReportDetail";
 
@@ -46,7 +47,8 @@ function QueueButton({
   );
 }
 
-export function Dashboard({ api }: { api: Reports }) {
+export function Dashboard({ client }: { client: Client }) {
+  const api = useMemo(() => reports(client), [client]);
   const [queue, setQueue] = useState<Summary[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [selected, setSelected] = useState<string>();

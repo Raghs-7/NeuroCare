@@ -52,7 +52,10 @@ export function Kiosk() {
   const expired = useCallback(() => clear(t.expired), [clear, t]);
 
   function choose(language: Language, urgent = false) {
-    if (urgent) setReception(false);
+    if (urgent) {
+      setReception(false);
+      setHelp(false);
+    }
     setVisit((visit) =>
       visit.session === session
         ? { ...visit, language, notice: "", urgent }

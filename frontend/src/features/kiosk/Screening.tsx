@@ -1,29 +1,20 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   CircleAlert,
-  FolderOpen,
   LogOut,
   MessageSquareText,
   RotateCw,
-  SendHorizontal,
-  SquarePen,
-  TriangleAlert,
   Volume2,
-  Mic,
-  Square,
 } from "lucide-react";
-import {
-  ApiError,
-  screening,
-  type Answer,
-  type Session,
-  type Language,
-} from "../../api/screening";
+import type { Session, Language } from "../../api/screening";
+import { Composer } from "./Composer";
+import { Transcript } from "./Transcript";
+import { UrgentNotice } from "./UrgentNotice";
+import { useIntakeSession } from "./useIntakeSession";
 import { Modal } from "../../components/Modal";
 import { copy } from "./copy";
 import { LanguagePicker } from "./LanguagePicker";
-import { useSpeech } from "./speech/useSpeech";
 import { VoiceStatus } from "./speech/VoiceStatus";
 import { Notifications } from "./Notifications";
 import { Feedback } from "./Feedback";
@@ -33,12 +24,6 @@ interface Props {
   helpOpen: boolean;
   onLanguage: (language: Language, urgent?: boolean) => void;
   onClear: (message?: string) => void;
-}
-
-interface Message {
-  user: boolean;
-  language: Language;
-  text: string;
 }
 
 function stage(field: string, language: Language) {
@@ -61,177 +46,47 @@ function stage(field: string, language: Language) {
 }
 
 export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
-  const [prompt, setPrompt] = useState(session.prompt);
-  const [switching, setSwitching] = useState(false);
-  const { language } = prompt;
-  const t = copy[language];
-  const expired = t.expired;
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [draft, setDraft] = useState("");
-  const [answer, setAnswer] = useState<Answer | null>(null);
-  const [error, setError] = useState("");
   const [modal, setModal] = useState<"end" | "feedback" | "withdraw" | null>(
     null,
   );
-  const [withdrawError, setWithdrawError] = useState(false);
   const [rated, setRated] = useState(false);
-  const [closing, setClosing] = useState(false);
-  const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const busy = !!answer && !error;
-  const done = prompt.complete || prompt.urgent;
-  const { token, session_ttl_seconds } = session;
-  const opening = !messages.length && !answer && !done;
-  const choices = prompt.choices.filter(
-    (option) => option !== copy.en.reviewNow && option !== copy.hi.reviewNow,
-  );
-  const toBring =
-    !prompt.urgent && (prompt.field === "review" || prompt.complete)
-      ? prompt.preparation
-      : undefined;
-  const speech = useSpeech(
-    token,
+  const {
     prompt,
-    onClear,
-    helpOpen || !!modal || closing || !!answer || switching,
+    messages,
+    draft,
     setDraft,
+    answer,
+    error,
+    switching,
+    busy,
+    done,
+    closing,
+    speech,
+    withdrawError,
+    resetWithdrawError,
+    end,
+    withdraw,
+    changeLanguage,
+    send,
+    retry,
+  } = useIntakeSession(
+    session,
+    helpOpen || !!modal,
+    onClear,
+    (language, urgent) => {
+      if (urgent) setModal(null);
+      onLanguage(language, urgent);
+    },
   );
+  const { language } = prompt;
+  const t = copy[language];
+  const { token } = session;
   const dictating = !!speech.stage;
-  const disableShortcut =
-    switching || dictating || closing || (prompt.interview && !!draft.trim());
-
-  useEffect(() => {
-    const idleLimit = (session_ttl_seconds ?? 900) * 1000;
-    const expiresAt = Date.now() + idleLimit;
-    const clear = () => {
-      void screening.end(token).catch(() => {});
-      onClear(expired);
-    };
-    const checkExpiry = () => {
-      if (Date.now() >= expiresAt) clear();
-    };
-    const timeout = window.setTimeout(clear, idleLimit);
-    window.addEventListener("pagehide", clear);
-    document.addEventListener("visibilitychange", checkExpiry);
-    return () => {
-      window.clearTimeout(timeout);
-      window.removeEventListener("pagehide", clear);
-      document.removeEventListener("visibilitychange", checkExpiry);
-    };
-  }, [token, session_ttl_seconds, onClear, prompt, expired]);
 
   useEffect(() => {
     if (!done && !answer) input.current?.focus({ preventScroll: true });
-    const chat = log.current;
-    if (!chat || opening) return;
-    function reveal(container: HTMLDivElement) {
-      const latest = container.lastElementChild;
-      if (latest && latest.clientHeight > container.clientHeight - 48) {
-        container.scrollTop +=
-          latest.getBoundingClientRect().top -
-          container.getBoundingClientRect().top;
-      } else {
-        container.scrollTop = container.scrollHeight;
-      }
-    }
-    reveal(chat);
-    // A mobile keyboard or rotation can shrink the transcript after a reply.
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => reveal(chat));
-    observer.observe(chat);
-    return () => observer.disconnect();
-  }, [prompt, done, answer, error, opening]);
-
-  async function end() {
-    setClosing(true);
-    try {
-      await screening.end(token);
-      onClear();
-    } catch (e) {
-      onClear(e instanceof ApiError && e.status === 401 ? "" : t.unconfirmed);
-    }
-  }
-
-  async function withdraw() {
-    if (closing) return;
-    setClosing(true);
-    setWithdrawError(false);
-    try {
-      await screening.withdraw(token);
-      onClear(t.withdrawn);
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 401) {
-        onClear(t.withdrawalExpired);
-      } else {
-        setWithdrawError(true);
-        setClosing(false);
-      }
-    }
-  }
-
-  async function changeLanguage(next: Language) {
-    if (
-      next === language ||
-      dictating ||
-      switching ||
-      done ||
-      closing ||
-      answer
-    )
-      return;
-    speech.clearNotice();
-    setSwitching(true);
-    setError("");
-    try {
-      const localized = await screening.changeLanguage(token, next);
-      setPrompt(localized);
-      onLanguage(localized.language);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return onClear(expired);
-      setError(t.switchFailed);
-    } finally {
-      setSwitching(false);
-    }
-  }
-
-  async function respond(turn: Answer) {
-    if (busy || done || closing || switching || dictating) return;
-    speech.clearNotice();
-    setDraft("");
-    setAnswer(turn);
-    setError("");
-    try {
-      const next = await screening.respond(token, turn);
-      setMessages((previous) => [
-        ...previous,
-        { user: false, text: prompt.text, language },
-        { user: true, text: turn.text, language: next.language },
-      ]);
-      speech.clearAlert();
-      setPrompt(next);
-      onLanguage(next.language, next.urgent);
-      setAnswer(null);
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 401) return onClear(expired);
-      if (e instanceof ApiError && e.status === 422) {
-        setDraft(turn.text);
-        setAnswer(null);
-        setError(t.invalid);
-      } else {
-        setError(t.failed);
-      }
-    }
-  }
-
-  function send(text: string) {
-    if (!text.trim() || answer) return;
-    void respond({ text: text.trim(), turn_id: crypto.randomUUID() });
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    send(draft);
-  }
+  }, [prompt, done, answer, error]);
 
   const title = prompt.urgent
     ? t.urgent
@@ -284,7 +139,7 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
               className="text-btn exit"
               aria-label={t.end}
               onClick={() => {
-                setWithdrawError(false);
+                resetWithdrawError();
                 setModal("end");
               }}
             >
@@ -294,76 +149,18 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
           )}
         </div>
       </div>
-      {speech.alert && (
-        <div
-          className="emergency voice-alert"
-          role="alert"
-          lang={speech.alert.language}
-        >
-          <TriangleAlert size={23} />
-          <p>{speech.alert.text}</p>
-        </div>
-      )}
-      <div
-        className="transcript"
-        ref={log}
-        role="log"
-        aria-label={t.conversation}
-        aria-live="polite"
-      >
-        {messages.map((message, index) => (
-          <Bubble key={index} {...message} />
-        ))}
-        {opening ? (
-          <div className="opening">
-            <img src="/brand.svg" alt="" width="54" height="54" />
-            <h2>{prompt.text}</h2>
-            <p>{prompt.interview ? t.aboutIntro : t.describe}</p>
-            {!prompt.interview && (
-              <button
-                className="text-btn sample"
-                disabled={disableShortcut || !!draft}
-                onClick={() => {
-                  setDraft(t.sample);
-                  input.current?.focus();
-                }}
-              >
-                <SquarePen size={17} /> {t.fill}
-              </button>
-            )}
-          </div>
-        ) : prompt.urgent ? (
-          <div role="alert" className="emergency">
-            <TriangleAlert size={26} />
-            <p>{prompt.text}</p>
-          </div>
-        ) : (
-          <div className="current-turn">
-            <Bubble language={language} user={false} text={prompt.text} />
-            {prompt.limited && !done && (
-              <p className="limited-note">{t.limited}</p>
-            )}
-            {!!toBring?.length && (
-              <section className="visit-prep" aria-label={t.bring}>
-                <h2>
-                  <FolderOpen size={21} /> {t.bring}
-                </h2>
-                <ul>
-                  {toBring.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
-        )}
-        {answer && <Bubble language={language} user text={answer.text} />}
-        {busy && (
-          <span className="pending" role="status">
-            {t.pending}
-          </span>
-        )}
-      </div>
+      {speech.alert && <UrgentNotice {...speech.alert} voice />}
+      <Transcript
+        prompt={prompt}
+        messages={messages}
+        answer={answer}
+        busy={busy}
+        canSample={!switching && !dictating && !closing && !draft}
+        onSample={() => {
+          setDraft(t.sample);
+          input.current?.focus();
+        }}
+      />
       <div className="chat-controls">
         <VoiceStatus
           language={language}
@@ -375,11 +172,8 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
           <div role="alert" className="retry">
             <CircleAlert size={18} />
             <p>{error}</p>
-            {answer && (
-              <button
-                className="text-btn ml-auto"
-                onClick={() => respond(answer)}
-              >
+            {retry && (
+              <button className="text-btn ml-auto" onClick={retry}>
                 <RotateCw size={17} /> {t.retry}
               </button>
             )}
@@ -397,7 +191,7 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
               className="text-btn"
               disabled={closing}
               onClick={() => {
-                setWithdrawError(false);
+                resetWithdrawError();
                 setModal("withdraw");
               }}
             >
@@ -405,72 +199,20 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
             </button>
           </div>
         ) : (
-          <>
-            {!answer && choices.length > 0 && (
-              <div className={"choices " + prompt.field}>
-                {choices.map((option) => (
-                  <button
-                    disabled={disableShortcut}
-                    key={option}
-                    onClick={() => send(option)}
-                  >
-                    {option}
-                  </button>
-                ))}
-              </div>
-            )}
-            <form className="composer" onSubmit={submit}>
-              <textarea
-                ref={input}
-                aria-label={t.answer}
-                placeholder={t.placeholder}
-                value={draft}
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(e) => {
-                  speech.clearNotice();
-                  setDraft(e.target.value);
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === "Enter" &&
-                    !event.shiftKey &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault();
-                    send(draft);
-                  }
-                }}
-                rows={1}
-                maxLength={1000}
-                readOnly={!!answer || dictating}
-              />
-              {(!dictating || speech.stage === "recording") && (
-                <button
-                  type="button"
-                  className={"icon-btn mic" + (dictating ? " recording" : "")}
-                  disabled={!!draft.trim() || !!answer || switching || closing}
-                  aria-label={dictating ? t.stop : t.record}
-                  title={dictating ? t.stop : t.record}
-                  onClick={dictating ? speech.finish : speech.dictate}
-                >
-                  {dictating ? (
-                    <Square size={18} fill="currentColor" />
-                  ) : (
-                    <Mic size={22} />
-                  )}
-                </button>
-              )}
-              <button
-                type="submit"
-                className="send"
-                disabled={!draft.trim() || !!answer || switching || dictating}
-                aria-label={t.send}
-              >
-                <SendHorizontal size={22} />
-              </button>
-            </form>
-          </>
+          <Composer
+            input={input}
+            prompt={prompt}
+            draft={draft}
+            answered={!!answer}
+            disabled={switching || closing}
+            stage={speech.stage}
+            onChange={(text) => {
+              speech.clearNotice();
+              setDraft(text);
+            }}
+            onSend={send}
+            onMic={dictating ? speech.finish : speech.dictate}
+          />
         )}
       </div>
       {(modal === "end" || modal === "withdraw") && (
@@ -512,21 +254,9 @@ export function Screening({ helpOpen, session, onClear, onLanguage }: Props) {
             setRated(true);
             setModal(null);
           }}
-          onExpired={() => onClear(expired)}
+          onExpired={() => onClear(t.expired)}
         />
       )}
     </main>
-  );
-}
-
-function Bubble({ user, text, language }: Message) {
-  return (
-    <div lang={language} className={user ? "bubble user" : "bubble"}>
-      <span className="sr-only">
-        {user ? copy[language].you : "NeuroCare"}:{" "}
-      </span>
-      {!user && <img alt="" src="/brand.svg" width="34" height="34" />}
-      <p>{text}</p>
-    </div>
   );
 }

@@ -21,9 +21,9 @@ Use the current patient bearer before clearing the chat. Only a confirmed, unexp
 
 1. `GET /api/v1/notifications` lists available channels as `{"channels":["email","whatsapp"]}`. With delivery disabled, the list is empty.
 2. Obtain separate permission for that channel. `POST /api/v1/notifications` accepts only `{"channel":"email","consent":true}` or `{"channel":"whatsapp","consent":true}`. The client cannot supply a recipient or message.
-3. HTTP 202 means the provider accepted the message. It does not establish receipt. HTTP 409 indicates an ineligible or already attempted notice. HTTP 502 indicates unconfirmed delivery. HTTP 503 indicates a disabled channel.
+3. Read the HTTP 202 response body. In `off` mode, `accepted` indicates that the provider accepted the message. In `direct` and `kafka` modes, `queued` indicates that the database committed a request for a worker. Neither status establishes receipt. HTTP 409 indicates an ineligible or previously attempted notice. HTTP 502 indicates an unconfirmed synchronous delivery. HTTP 503 indicates a disabled channel.
 
-The single API worker serializes each visit's writes. It records the opt-in in the audit log before delivery, then records the outcome against the report UUID. An interrupted attempt can leave just the opt-in event. No action retries automatically. A failed or uncertain send consumes that channel's single attempt for the visit to avoid duplicate messages. The report is already saved and remains available if messaging fails. Withdrawal removes the local report, but cannot recall mail or messages already sent.
+The API records the opt-in before any delivery. In [background modes](outbox.md) the worker checks the opt-in and live consent again and claims one attempt per report and channel. Broker publication can retry. A failed or uncertain external send consumes the attempt. The saved report remains available if messaging fails. Withdrawal removes pending delivery work and the local report. It cannot recall a message already in flight. The supplied hybrid and cluster manifests keep outbound notifications disabled.
 
 ## Offline checks
 

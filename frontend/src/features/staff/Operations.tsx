@@ -8,7 +8,8 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
-import { RequestError, type Client } from "../../api/team";
+import type { AuditEntry as AuditEvent } from "../../api/contracts";
+import { RequestError, type Client } from "../../api/transport";
 import { Appointments } from "../reception/Appointments";
 import { Modal } from "../../components/Modal";
 import { timestamp } from "../team/timestamps";
@@ -19,16 +20,6 @@ type Usage = {
   reviews: number;
   ratings: number;
   average_rating: number | null;
-};
-
-type AuditEvent = {
-  id: string;
-  at: string;
-  actor_id: string | null;
-  role: string;
-  action: string;
-  record_id: string | null;
-  outcome: string;
 };
 
 function Metrics({ usage }: { usage: Usage }) {

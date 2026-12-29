@@ -1,4 +1,4 @@
-"""Password verification and revocable bearer sessions for a single API worker."""
+"""Password verification and revocable access with optional shared session state."""
 
 import asyncio
 import secrets
@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
+from app.core.shared import SharedState
 from app.db.models import User
 
 _ISSUER = "neurocare-opd"
@@ -51,6 +52,15 @@ class Security:
         self._issued: dict[str, tuple[Actor, int]] = {}
         self._attempts: dict[str, tuple[float, int]] = {}
         self._password_slots = asyncio.Semaphore(2)
+        self.shared = SharedState(settings) if settings.redis_url else None
+
+    async def ready(self) -> None:
+        if self.shared:
+            await self.shared.ready()
+
+    async def aclose(self) -> None:
+        if self.shared:
+            await self.shared.client.aclose()
 
     async def seed(self, db: AsyncSession) -> None:
         """Bootstrap configured local accounts without changing existing accounts."""
@@ -85,20 +95,27 @@ class Security:
     async def login(
         self, db: AsyncSession, client: str, username: str, password: SecretStr
     ) -> tuple[Actor, str]:
-        self._limit(client)
+        if self.shared:
+            retry = await self.shared.throttle(client, LOGIN_LIMIT)
+            if retry:
+                raise HTTPException(
+                    429, "Too many sign-in attempts.", headers={"Retry-After": str(retry)}
+                )
+        else:
+            self._limit(client)
         async with self._password_slots:
             user = await db.scalar(select(User).where(User.username == username))
             matches = await asyncio.to_thread(_password_matches, user, password)
         if not matches or user is None or not user.active or user.role not in _STAFF_ROLES:
             raise HTTPException(401, "Invalid credentials.")
         actor = Actor(user.id, user.role)
-        return actor, self._issue(actor, LOGIN_TTL)
+        return actor, await self._issue(actor, LOGIN_TTL)
 
-    def patient_token(self, visit_id: UUID) -> str:
+    async def patient_token(self, visit_id: UUID) -> str:
         # The visit store independently enforces its sliding inactivity deadline.
-        return self._issue(Actor(visit_id, "patient"), 3600)
+        return await self._issue(Actor(visit_id, "patient"), 3600)
 
-    def _issue(self, actor: Actor, lifetime: int) -> str:
+    async def _issue(self, actor: Actor, lifetime: int) -> str:
         now = int(time())
         jti = str(uuid4())
         expires = now + lifetime
@@ -115,10 +132,13 @@ class Security:
             self._key,
             algorithm="HS256",
         )
-        self._issued[jti] = (actor, expires)
+        if self.shared:
+            await self.shared.allow(token, lifetime)
+        else:
+            self._issued[jti] = (actor, expires)
         return token
 
-    def _session(self, token: str) -> tuple[str, Actor]:
+    async def _session(self, token: str) -> tuple[str, Actor]:
         try:
             if len(token) > 1024:
                 raise ValueError
@@ -131,7 +151,12 @@ class Security:
                 options={"require": ["iss", "aud", "sub", "role", "iat", "exp", "jti"]},
             )
             jti = payload["jti"]
-            actor, expiry = self._issued[jti]
+            if self.shared:
+                if not await self.shared.allowed(token):
+                    raise ValueError
+                actor, expiry = Actor(UUID(payload["sub"]), payload["role"]), payload["exp"]
+            else:
+                actor, expiry = self._issued[jti]
             if (
                 payload["sub"] != str(actor.id)
                 or payload["role"] != actor.role
@@ -145,12 +170,15 @@ class Security:
                 401, "Sign-in required.", headers={"WWW-Authenticate": "Bearer"}
             ) from None
 
-    def verify(self, token: str, role: str | None = None) -> Actor:
-        _, actor = self._session(token)
+    async def verify(self, token: str, role: str | None = None) -> Actor:
+        _, actor = await self._session(token)
         if role is not None and actor.role != role:
             raise HTTPException(403, "Access denied.")
         return actor
 
-    def revoke(self, token: str) -> None:
-        jti, _ = self._session(token)
-        del self._issued[jti]
+    async def revoke(self, token: str) -> None:
+        jti, _ = await self._session(token)
+        if self.shared:
+            await self.shared.revoke(token)
+        else:
+            del self._issued[jti]

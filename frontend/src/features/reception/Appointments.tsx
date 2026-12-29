@@ -1,18 +1,15 @@
 import { useEffect, useState } from "react";
 import { CalendarDays, CheckCircle2, Clock3 } from "lucide-react";
 import type { Language } from "../../api/screening";
-import { RequestError, type Client } from "../../api/team";
+import { RequestError, type Client } from "../../api/transport";
+import type {
+  Booking as Appointment,
+  PatientSchedule,
+  TeamSchedule as Schedule,
+} from "../../api/contracts";
 import { desk } from "./copy";
 import "./reception.css";
 
-type Appointment = {
-  id: string;
-  reference: string;
-  starts_at: string;
-  confirmed: boolean;
-};
-type Schedule = { appointments: Appointment[]; slots: string[] };
-type PatientSchedule = { appointment: Appointment | null; slots: string[] };
 type Change = {
   action: "reserve" | "reschedule" | "confirm";
   starts_at: string;

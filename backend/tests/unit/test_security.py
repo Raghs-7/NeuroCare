@@ -26,29 +26,29 @@ async def database():
         await engine.dispose()
 
 
-def test_patient_token_is_session_bound_and_revocable():
+async def test_patient_token_is_session_bound_and_revocable():
     config = Settings()
     service = Security(config)
     visit = uuid4()
-    token = service.patient_token(visit)
-    assert service.verify(token, "patient") == Actor(visit, "patient")
+    token = await service.patient_token(visit)
+    assert await service.verify(token, "patient") == Actor(visit, "patient")
     with pytest.raises(HTTPException) as wrong_role:
-        service.verify(token, "doctor")
+        await service.verify(token, "doctor")
     assert wrong_role.value.status_code == 403
     # A new worker cannot accept tokens from an earlier login even with the same key.
     with pytest.raises(HTTPException) as restarted:
-        Security(config).verify(token)
+        await Security(config).verify(token)
     assert restarted.value.status_code == 401
-    service.revoke(token)
+    await service.revoke(token)
     with pytest.raises(HTTPException) as revoked:
-        service.verify(token)
+        await service.verify(token)
     assert revoked.value.status_code == 401
 
 
 @pytest.mark.parametrize("token", ["", "bad-token", "x" * 1025, "a.b.c"])
-def test_invalid_tokens_fail_closed(token):
+async def test_invalid_tokens_fail_closed(token):
     with pytest.raises(HTTPException) as invalid:
-        Security(Settings()).verify(token)
+        await Security(Settings()).verify(token)
     assert invalid.value.status_code == 401
 
 
@@ -83,15 +83,15 @@ async def test_account_roles_come_from_db_and_expire(database, monkeypatch):
         for role in ("admin", "staff"):
             actor, token = await service.login(db, "client", role, password)
             assert actor.role == role
-            assert actor == service.verify(token, role)
+            assert actor == await service.verify(token, role)
             with pytest.raises(HTTPException) as mismatch:
-                service.verify(token, "doctor")
+                await service.verify(token, "doctor")
             assert mismatch.value.status_code == 403
 
     future = time() + LOGIN_TTL + 1
     monkeypatch.setattr("app.core.security.time", lambda: future)
     with pytest.raises(HTTPException) as expired:
-        service.verify(token)
+        await service.verify(token)
     assert expired.value.status_code == 401
 
 

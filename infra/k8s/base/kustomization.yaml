@@ -1,0 +1,23 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - web.yaml
+  - backend.yaml
+  - speech.yaml
+  - worker.yaml
+  - jobs.yaml
+  - policies.yaml
+generatorOptions:
+  labels: {stage: prepare}
+configMapGenerator:
+  - name: runtime
+    literals:
+      - OPD_REQUIRE_DB_TLS=true
+      - OPD_LOCAL_ONLY=true
+      - OPD_STRUCTURED_INFERENCE=true
+      - OPD_PROVIDER=ollama
+      - OPD_OLLAMA_URL=http://10.77.0.2:11435
+      - OPD_INFERENCE_TIMEOUT=12
+      - OPD_SPEECH_URL=http://speech:8001
+      - OPD_EXTERNAL_MAINTENANCE=true
+      - OPD_OUTBOX_MODE=direct

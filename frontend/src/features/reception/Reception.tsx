@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, MapPinned } from "lucide-react";
-import type { Language } from "../../api/screening";
-import { authorized } from "../../api/team";
+import { patientClient, type Language } from "../../api/screening";
+import type { Item } from "../../api/contracts";
+import { request } from "../../api/transport";
 import { Modal } from "../../components/Modal";
 import { Appointments } from "./Appointments";
 import { desk } from "./copy";
 
-type Item = { id: string; question: string; answer: string };
 export function Reception({
   language,
   token,
@@ -23,19 +23,17 @@ export function Reception({
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   const api = useMemo(
-    () => (token ? authorized(token, onExpired) : null),
+    () => (token ? patientClient(token, onExpired) : null),
     [token, onExpired],
   );
   useEffect(() => {
     const controller = new AbortController();
     const signal = controller.signal;
     async function load() {
-      const response = await fetch("/api/v1/reception?language=" + language, {
-        cache: "no-store",
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      const response = await request("reception?language=" + language, {
+        signal,
+        timeoutMs: 10_000,
       });
-      if (!response.ok) throw new Error("Could not load reception");
       const data: { items: Item[] } = await response.json();
       if (!signal.aborted) setItems(data.items);
     }

@@ -17,13 +17,21 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
-      - run: sudo apt-get update && sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core
+      - run: sudo apt-get update && sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core redis-server
       - run: python -m pip install uv==0.13.15
       - run: uv sync --locked
       - run: uv run --frozen ruff check
       - run: uv run --frozen ruff format --check
       - run: uv run --frozen mypy app
+      - run: uv run --frozen python ../frontend/scripts/generate_contracts.py --check
       - run: uv run --frozen pytest
+      - name: Exercise a disposable Kafka broker
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          docker run --detach --rm --name opd-kafka -p 127.0.0.1:9092:9092 apache/kafka:4.2.1@sha256:9916d60eca5d599550e2c320230808fda342124ba550bb4ac4ea8591803262a0
+          trap 'docker stop opd-kafka' EXIT
+          timeout 90 bash -c 'until docker exec opd-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list; do sleep 2; done'
+          OPD_TEST_KAFKA_BOOTSTRAP_SERVERS=localhost:9092 uv run --frozen pytest tests/integration/test_outbox.py -k kafka
       - run: python3 -m unittest discover -s ../evaluation/data
       - run: PYTHONPATH=. uv run --frozen python ../evaluation/evaluate.py && git diff --exit-code ../docs/evaluation.md
   speech:
@@ -67,7 +75,15 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - run: ./scripts/setup-env.sh
-      - run: docker compose config --quiet
+      - name: Check Compose and Kubernetes profiles
+        run: |
+          curl -fsSL https://dl.k8s.io/release/v1.34.3/bin/linux/amd64/kubectl -o "$RUNNER_TEMP/kubectl"
+          echo "ab60ca5f0fd60c1eb81b52909e67060e3ba0bd27e55a8ac147cbc2172ff14212  $RUNNER_TEMP/kubectl" | sha256sum -c
+          chmod +x "$RUNNER_TEMP/kubectl"
+          curl -fsSL https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz -o "$RUNNER_TEMP/tools.tgz"
+          echo "c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3  $RUNNER_TEMP/tools.tgz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/tools.tgz" -C "$RUNNER_TEMP" kubeconform
+          PATH="$RUNNER_TEMP:$PATH" ./scripts/check-deployment.sh
       - run: docker compose up --build -d --wait backend frontend postgres
       - run: python3 scripts/smoke.py
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6

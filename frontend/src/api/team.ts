@@ -1,28 +1,7 @@
-export type Access = {
-  access_token: string;
-  expires_in: number;
-  role: string;
-};
+import type { Credentials, Login } from "./contracts";
+import { request, scopedClient } from "./transport";
 
-export class RequestError extends Error {
-  constructor(readonly status: number) {
-    super("Unable to complete request.");
-  }
-}
-
-async function request(path: string, options: RequestInit = {}) {
-  const result = await fetch("/api/v1/" + path, {
-    cache: "no-store",
-    redirect: "error",
-    ...options,
-    signal: AbortSignal.any([
-      AbortSignal.timeout(20_000),
-      ...(options.signal ? [options.signal] : []),
-    ]),
-  });
-  if (!result.ok) throw new RequestError(result.status);
-  return result;
-}
+export type Access = Required<Credentials>;
 
 export async function login(
   username: string,
@@ -30,35 +9,23 @@ export async function login(
 ): Promise<Access> {
   const response = await request("auth/login", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password } satisfies Login),
   });
   return response.json();
 }
 
 export function logout(token: string) {
-  return request("auth/logout", {
-    headers: { Authorization: "Bearer " + token },
-    method: "POST",
-    keepalive: true,
-  });
+  return request("auth/logout", { method: "POST", keepalive: true }, token);
 }
 
-export function authorized(token: string, onExpired: () => void) {
-  return async function load(path: string, options: RequestInit) {
-    try {
-      return await request(path, {
-        ...options,
-        headers: {
-          Authorization: "Bearer " + token,
-          ...(options.body ? { "Content-Type": "application/json" } : {}),
-        },
-      });
-    } catch (error) {
-      if (error instanceof RequestError && error.status === 401) onExpired();
-      throw error;
-    }
-  };
+export function teamClient(access: Access, onExpired: () => void) {
+  return scopedClient(
+    access.access_token,
+    access.role === "doctor"
+      ? ["reports"]
+      : ["admin", "staff"].includes(access.role)
+        ? ["operations"]
+        : [],
+    onExpired,
+  );
 }
-
-export type Client = ReturnType<typeof authorized>;

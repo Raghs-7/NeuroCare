@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+spec:
+  strategy: {type: Recreate}
+  replicas: 1
+  selector:
+    matchLabels: {app: redis}
+  template:
+    metadata:
+      labels: {app: redis}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: redis
+          image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 384Mi}
+          command: [sh, -ec]
+          args:
+            - |
+              { printf 'requirepass %s\n' "$(cat /cert/password)"
+                printf 'save ""\nappendonly no\nmaxmemory 256mb\nmaxmemory-policy noeviction\n'
+              } | exec redis-server - --port 0 --tls-port 6379 --tls-auth-clients no \
+                --tls-cert-file /cert/ca.crt --tls-key-file /cert/server.key --tls-ca-cert-file /cert/ca.crt
+          readinessProbe:
+            tcpSocket: {port: 6379}
+          volumeMounts:
+            - {name: tls, mountPath: /cert, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: opd-redis, defaultMode: 0440}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+spec:
+  selector: {app: redis}
+  ports:
+    - {port: 6379, targetPort: 6379, name: tcp}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels: {stage: prepare}
+  name: redis
+spec:
+  podSelector: {matchLabels: {app: redis}}
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: backend}}}]
+      ports: [{port: 6379}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels: {stage: prepare}
+  name: redis-clients
+spec:
+  podSelector: {matchLabels: {app: backend}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: redis}}}]
+      ports: [{port: 6379}]

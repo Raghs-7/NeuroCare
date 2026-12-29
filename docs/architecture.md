@@ -1,5 +1,7 @@
 # Screening and reception architecture
 
+This page describes the application and its development options. See the [architecture and rollout](target-architecture.md) and [deployment guide](deployment.md) for the hybrid deployment, frontend boundaries, Kubernetes and Kafka.
+
 ## Session lifecycle
 
 The React kiosk requests a new visit only after explicit consent. The server records consent time, issues a visit-scoped JWT and indexes the visit by the token digest. The browser keeps the token in component memory. Use a bearer header on all visit operations. The API accepts no patient identifier in the URL.
@@ -35,17 +37,19 @@ The kiosk and API default to the [adaptive interview](../backend/app/services/in
 
 ## Local inference
 
-The default `OPD_PROVIDER=ollama` uses the configured local model. For a native llama.cpp server, start [the reference server](model-comparison.md#reproduce) then run the API from `backend/` with the following command. Supply only a trusted local base URL. Containers need a URL reachable from their own network namespace.
+Compose and Kubernetes set `OPD_LOCAL_ONLY=true` and `OPD_STRUCTURED_INFERENCE=true`. Only known symptom labels can enter the model request. The [model response](../backend/app/providers/topics.py) can prioritize one of four reviewed follow-ups after higher priority questions. All other capture uses API rules. The hybrid server only contacts a [private laptop gateway](../backend/app/laptop_gateway.py). Unknown narratives stay on the server and may need extra review.
+
+The following native development configuration supports the original full-text benchmark. Use fictional answers only. The default `OPD_PROVIDER=ollama` uses the configured local model. For a native llama.cpp server, start [the reference server](model-comparison.md#reproduce) then run the API from `backend/` with the following command. Supply only a trusted local base URL. Containers need a URL reachable from their own network namespace.
 
 ```sh
 OPD_PROVIDER=llamacpp OPD_LLAMACPP_URL=http://127.0.0.1:18084 OPD_OLLAMA_MODEL=qwen2.5:3b OPD_INFERENCE_TIMEOUT=40 uv run --env-file ../.env uvicorn app.main:app --no-access-log
 ```
 
-Local models receive the current answer, pending question, known complaint names, recent observations and handled topics within a bounded context. A merged prior-care quote may be rechecked once locally to separate a second statement. Both requests share the same timeout. Only accepted spans can enter the report. The [data import and split checks](data.md) and [model benchmark](model-comparison.md) use public simulated data independently of the patient database. Production visits are never used for training.
+In that native full-text configuration, local models receive the current answer, pending question, known complaint names, recent observations and handled topics within a bounded context. A merged prior-care quote may be rechecked once locally to separate a second statement. Both requests share the same timeout. Only accepted spans can enter the report. The [data import and split checks](data.md) and [model benchmark](model-comparison.md) use public simulated data independently of the patient database. Production visits are never used for training.
 
 ## Optional hosted inference
 
-Local Ollama is the default. A hosted HTTPS chat-completions adapter is also available. For the hosted adapter, set `OPD_PROVIDER=hosted`, `OPD_HOSTED_ENDPOINT` (the full HTTPS endpoint), `OPD_HOSTED_MODEL` and `OPD_HOSTED_TOKEN` in the private environment. Rebuild both backend and frontend. Vite receives only the provider name at build time. For local Vite development set `VITE_OPD_PROVIDER=hosted` as well.
+The provided deployments reject hosted inference. A separate native development adapter for HTTPS chat completions remains available for compatibility tests. For the hosted adapter, set `OPD_PROVIDER=hosted`, `OPD_HOSTED_ENDPOINT` (the full HTTPS endpoint), `OPD_HOSTED_MODEL` and `OPD_HOSTED_TOKEN` in the private environment. Rebuild both backend and frontend. Vite receives only the provider name at build time. For local Vite development set `VITE_OPD_PROVIDER=hosted` as well.
 
 With this configuration the patient sees a second, unchecked consent box. The server requires `hosted_consent: true` to share answers. Declining keeps the visit in limited mode. The adaptive consent notice is `demo-v3` or `demo-v3-hosted`. The hosted request contains one eligible clinical answer, the question topic and extraction instructions. Saved visit context, the assembled report, separate demographic answers and audio stay local. Any free text can include sensitive details. Only synthetic demonstrations and mocked provider checks are covered here.
 

@@ -1,0 +1,52 @@
+# docker compose -f compose.yaml -f infra/compose.hybrid.yaml ...
+x-storage: &storage
+  OPD_DATABASE_URL: ${OPD_DATABASE_URL:?Provide a PostgreSQL URL with sslmode=verify-full}
+  OPD_REQUIRE_DB_TLS: "true"
+  OPD_DATA_KEY: ${OPD_DATA_KEY}
+  OPD_KEY_ID: ${OPD_KEY_ID:-v1}
+  OPD_PREVIOUS_KEYS:
+  OPD_JWT_SECRET: ${OPD_JWT_SECRET}
+  OPD_LOCAL_ONLY: "true"
+  OPD_STRUCTURED_INFERENCE: "true"
+  OPD_OUTBOX_MODE: direct
+
+services:
+  postgres:
+    profiles: [local-only]
+  ollama:
+    profiles: [local-only]
+  migrate:
+    build: ./backend
+    environment:
+      <<: *storage
+      OPD_DATABASE_URL: ${OPD_MIGRATION_URL:?Provide a PostgreSQL migration URL with sslmode=verify-full}
+      OPD_DOCTOR_PASSWORD: ${OPD_DOCTOR_PASSWORD}
+      OPD_STAFF_PASSWORD: ${OPD_STAFF_PASSWORD}
+      OPD_ADMIN_PASSWORD: ${OPD_ADMIN_PASSWORD}
+    command: ["sh", "-ec", "/srv/.venv/bin/alembic upgrade head && exec /srv/.venv/bin/python -m app.maintenance seed"]
+  backend:
+    depends_on: !override
+      migrate:
+        condition: service_completed_successfully
+    command: ["/srv/.venv/bin/uvicorn", "app.main:app", "--host", "0.0.0.0", "--no-access-log", "--ws-max-size", "8192", "--port", "8000"]
+    environment: !override
+      <<: *storage
+      OPD_PROVIDER: ollama
+      OPD_SPEECH_URL: http://speech:8001
+      OPD_OLLAMA_URL: http://10.77.0.2:11435
+      OPD_INFERENCE_TIMEOUT: "12"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/internal/ready', timeout=3)"]
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment: *storage
+    command: ["/srv/.venv/bin/python", "-m", "app.worker", "direct"]
+  frontend:
+    build:
+      args:
+        VITE_OPD_PROVIDER: ollama
+    ports: !override ["127.0.0.1:8080:8080"]

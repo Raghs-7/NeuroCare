@@ -1,0 +1,75 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate
+  labels: {stage: prepare}
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels: {app: migrate, db: client}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: migrate
+          image: neurocare-backend:v1
+          command: [sh, -ec, "/srv/.venv/bin/alembic upgrade head && exec /srv/.venv/bin/python -m app.maintenance seed"]
+          envFrom:
+            - configMapRef: {name: runtime}
+            - secretRef: {name: opd-migration}
+          resources:
+            limits: {memory: 512Mi}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: speech-download
+  labels: {stage: prepare}
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels: {app: speech-download}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext: {fsGroup: 10001}
+      containers:
+        - name: download
+          image: neurocare-speech:v1
+          command: [python, download.py]
+          resources:
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: weights, mountPath: /models}
+      volumes:
+        - name: weights
+          persistentVolumeClaim: {claimName: speech-models}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cleanup
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels: {app: cleanup, db: client}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: cleanup
+              image: neurocare-backend:v1
+              command: [/srv/.venv/bin/python, -m, app.maintenance, cleanup]
+              resources:
+                limits: {memory: 384Mi}
+              envFrom:
+                - configMapRef: {name: runtime}
+                - secretRef: {name: opd-db}

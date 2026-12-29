@@ -1,49 +1,9 @@
-import type { Client } from "../../api/team";
+import type { Report as ApiReport, ReportSummary } from "../../api/contracts";
+import type { Client } from "../../api/transport";
 
-export type Summary = {
-  id: string;
-  created_at: string;
-  name: string | null;
-  age: number | null;
-  gender: string | null;
-  urgent: boolean;
-  reviewed_at: string | null;
-};
-
-export type Observation = {
-  kind:
-    | "description"
-    | "course"
-    | "episode"
-    | "trigger"
-    | "impact"
-    | "visit"
-    | "test"
-    | "treatment"
-    | "response"
-    | "recurrence"
-    | "other";
-  text: string;
-  concern: string | null;
-  treatment: string | null;
-};
-
-export type Report = Summary & {
-  symptoms: {
-    name: string;
-    duration: string | null;
-    severity: number | null;
-    frequency: string | null;
-    frequency_detail: string | null;
-    notes: string | null;
-  }[];
-  observations?: Observation[];
-  clarify?: string[];
-  history: string | null;
-  medications: string | null;
-  lifestyle: string | null;
-  urgent_reason: string | null;
-};
+export type { Observation } from "../../api/contracts";
+export type Summary = Required<ReportSummary>;
+export type Report = Summary & ApiReport;
 
 export function reports(load: Client) {
   const route = (id: string) => "reports/" + encodeURIComponent(id);

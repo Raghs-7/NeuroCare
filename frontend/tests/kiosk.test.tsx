@@ -10,7 +10,7 @@ const button = (name: string) => screen.getByRole("button", { name });
 const input = () => screen.getByRole("textbox", { name: "Your answer" });
 function prompt(
   text: string,
-  field = "symptoms",
+  field: Prompt["field"] = "symptoms",
   choices: string[] = [],
 ): Prompt {
   return {
@@ -334,6 +334,7 @@ test("a late failure from a previous session cannot clear the new visitor’s ch
   await user.type(input(), "old visit{Enter}");
   await user.click(button("End chat"));
   await user.click(button("End and clear"));
+  expect(api.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
   const nextUser = await begin();
   await nextUser.type(input(), "next visit");
   await act(async () => {
@@ -495,3 +496,59 @@ test("an expired language change erases the previous patient's draft", async () 
   expect(screen.getByRole("status")).toHaveTextContent("expired");
   expect(screen.queryByRole("textbox")).toBeNull();
 });
+
+test("a rejected turn restores an editable draft and a correction gets a new identifier", async () => {
+  const user = await begin(true);
+  api
+    .mockResolvedValueOnce(new Response(null, { status: 422 }))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...prompt("Your age?", "age", ["Skip"]),
+        interview: true,
+      }),
+    );
+  await user.type(input(), "mistake{Enter}");
+  expect(screen.getByRole("alert")).toHaveTextContent("check your answer");
+  expect(input()).toHaveValue("mistake");
+  expect(button("Skip")).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  await user.clear(input());
+  await user.type(input(), "Asha{Enter}");
+  expect(screen.getByRole("log")).not.toHaveTextContent("mistake");
+  expect(screen.getByText("Your age?")).toBeVisible();
+  const [first, second] = api.mock.calls
+    .slice(1)
+    .map(([, options]) => JSON.parse(String(options?.body)));
+  expect(first.turn_id).not.toBe(second.turn_id);
+  expect(second.text).toBe("Asha");
+});
+
+test.each(["Help", "Feedback"])(
+  "an urgent response interrupts %s and hides review and notification actions",
+  async (overlay) => {
+    const user = await begin(true);
+    let resolve!: (result: Response) => void;
+    api.mockReturnValueOnce(
+      new Promise<Response>((done) => {
+        resolve = done;
+      }),
+    );
+    await user.type(input(), "severe pain{Enter}");
+    await user.click(button(overlay));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    await act(async () => {
+      resolve(
+        Response.json({
+          ...prompt("Emergency guidance", "complete", ["Confirm"]),
+          urgent: true,
+          preparation: ["Routine preparation"],
+        }),
+      );
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Emergency guidance");
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    expect(screen.queryByText("Routine preparation")).toBeNull();
+    expect(api).toHaveBeenCalledTimes(2);
+  },
+);

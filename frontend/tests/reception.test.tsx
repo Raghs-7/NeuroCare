@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
-import { authorized } from "../src/api/team";
+import { patientClient } from "../src/api/screening";
 import { Appointments } from "../src/features/reception/Appointments";
 import { Notifications } from "../src/features/kiosk/Notifications";
 import { Kiosk } from "../src/features/kiosk/Kiosk";
@@ -37,7 +37,7 @@ test("a slot conflict reloads the current schedule with no stale booking", async
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ appointment: null, slots: [next] }));
   vi.stubGlobal("fetch", fetch);
-  render(<Appointments api={authorized("demo", () => {})} />);
+  render(<Appointments api={patientClient("demo")} />);
   await user.selectOptions(await screen.findByRole("combobox"), initial);
   await user.click(screen.getByRole("button", { name: "Reserve" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -79,3 +79,26 @@ test("notification consent is channel-specific and never sends patient details",
     '{"channel":"whatsapp","consent":true}',
   );
 });
+
+test.each([
+  ["en", "Email demo inbox", "Notice queued"],
+  ["hi", "डेमो ईमेल पर सूचना भेजें", "सूचना कतार में है"],
+] as const)(
+  "queued notices are distinct from accepted delivery requests in %s",
+  async (language, label, expected) => {
+    const user = userEvent.setup();
+    const fetch = vi
+      .fn<typeof window.fetch>()
+      .mockResolvedValueOnce(Response.json({ channels: ["email"] }))
+      .mockResolvedValueOnce(
+        Response.json({ status: "queued" }, { status: 202 }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    render(<Notifications token="example" language={language} />);
+    const email = await screen.findByRole("button", { name: label });
+    await user.click(email);
+    expect(await screen.findByRole("status")).toHaveTextContent(expected);
+    expect(email).toBeDisabled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);

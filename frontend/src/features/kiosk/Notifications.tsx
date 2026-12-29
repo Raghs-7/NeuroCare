@@ -1,9 +1,8 @@
 import { useState, useEffect } from "react";
 import { Mail, MessageCircle } from "lucide-react";
-import type { Language } from "../../api/screening";
-import { authorized } from "../../api/team";
+import { patientClient, type Language } from "../../api/screening";
+import type { Channel, NotificationResponse, OptIn } from "../../api/contracts";
 
-type Channel = "email" | "whatsapp";
 const labels = {
   en: {
     email: "Email demo inbox",
@@ -11,6 +10,7 @@ const labels = {
     consent:
       "Optional. Each button sends a report-ready notice to a shared demo destination. No report or personal details are included.",
     accepted: "Request accepted",
+    queued: "Notice queued",
     failed: "Delivery is unconfirmed. Ask staff before trying again.",
   },
   hi: {
@@ -19,6 +19,7 @@ const labels = {
     consent:
       "वैकल्पिक। बटन दबाने पर साझा डेमो पते पर सिर्फ़ रिपोर्ट तैयार होने की सूचना भेजी जाएगी। इसमें रिपोर्ट या निजी जानकारी शामिल नहीं होगी।",
     accepted: "अनुरोध स्वीकार हुआ",
+    queued: "सूचना कतार में है",
     failed: "सूचना भेजे जाने की पुष्टि नहीं हुई। फिर कोशिश करने से पहले स्टाफ़ से पूछें।",
   },
 };
@@ -31,13 +32,15 @@ export function Notifications({
 }) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [outcome, setOutcome] = useState<
-    Partial<Record<Channel, "sending" | "accepted" | "failed">>
+    Partial<
+      Record<Channel, "sending" | NotificationResponse["status"] | "failed">
+    >
   >({});
   const t = labels[language];
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    authorized(token, () => {})("notifications", { signal })
+    patientClient(token)("notifications", { signal })
       .then((r) => r.json())
       .then((data: { channels: string[] }) => {
         if (!signal.aborted)
@@ -56,14 +59,17 @@ export function Notifications({
     if (outcome[channel]) return;
     setOutcome((old) => ({ ...old, [channel]: "sending" }));
     try {
-      const response = await authorized(token, () => {})("notifications", {
+      const response = await patientClient(token)("notifications", {
         method: "POST",
-        body: JSON.stringify({ channel, consent: true }),
+        body: JSON.stringify({ channel, consent: true } satisfies OptIn),
       });
-      const result = await response.json();
-      if (response.status !== 202 || result.status !== "accepted")
+      const { status }: NotificationResponse = await response.json();
+      if (
+        response.status !== 202 ||
+        (status !== "accepted" && status !== "queued")
+      )
         throw new Error("Unconfirmed");
-      setOutcome((old) => ({ ...old, [channel]: "accepted" }));
+      setOutcome((old) => ({ ...old, [channel]: status }));
     } catch {
       setOutcome((old) => ({ ...old, [channel]: "failed" }));
     }
@@ -87,9 +93,10 @@ export function Notifications({
               )}{" "}
               {t[channel]}
             </button>
-            {outcome[channel] === "accepted" && (
+            {(outcome[channel] === "accepted" ||
+              outcome[channel] === "queued") && (
               <p role="status" className="rated">
-                {t.accepted}
+                {outcome[channel] === "queued" ? t.queued : t.accepted}
               </p>
             )}
             {outcome[channel] === "failed" && (

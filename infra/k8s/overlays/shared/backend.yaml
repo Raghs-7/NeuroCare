@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+spec:
+  template:
+    spec:
+      containers:
+        - name: backend
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: opd-redis, key: password}
+            - name: OPD_REDIS_URL
+              value: "rediss://:$(REDIS_PASSWORD)@redis:6379/0?ssl_ca_certs=/cert/ca.crt"
+          volumeMounts:
+            - {name: redis-ca, mountPath: /cert, readOnly: true}
+      volumes:
+        - name: redis-ca
+          secret:
+            secretName: opd-redis
+            items: [{key: ca.crt, path: ca.crt}]

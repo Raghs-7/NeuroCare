@@ -1,6 +1,7 @@
 import re
 import secrets
 from typing import Literal
+from urllib.parse import parse_qs, urlsplit
 
 from pydantic import Field, HttpUrl, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,6 +19,14 @@ class Settings(BaseSettings):
     llamacpp_url: HttpUrl = HttpUrl("http://127.0.0.1:18084")
     ollama_model: str = Field(default="llama3.2:3b", min_length=1, max_length=100)
     inference_timeout: float = Field(default=40, gt=0, le=45)
+    local_only: bool = False
+    structured_inference: bool = False
+    redis_url: SecretStr | None = None
+    outbox_mode: Literal["off", "direct", "kafka"] = "off"
+    kafka_bootstrap_servers: str = "kafka:9092"
+    kafka_ca_file: str | None = None
+    external_maintenance: bool = False
+    require_db_tls: bool = False
     session_ttl_seconds: int = Field(default=900, ge=60, le=3600)
     max_sessions: int = Field(default=128, ge=1, le=1024)
     doctor_password: SecretStr | None = Field(default=None, min_length=16, max_length=256)
@@ -31,6 +40,29 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_storage(self) -> "Settings":
+        if self.laptop_gateway and (
+            not self.structured_inference or not self.local_only or self.ollama_url.port != 11435
+        ):
+            raise ValueError("The laptop gateway accepts only structured local inference.")
+        if self.local_only and self.provider != "rules":
+            if self.provider == "hosted":
+                raise ValueError("Hosted inference is disabled for this deployment.")
+            target = self.ollama_url if self.provider == "ollama" else self.llamacpp_url
+            if (
+                target.host not in {"localhost", "127.0.0.1", "[::1]", "ollama", "10.77.0.2"}
+                or target.username
+                or target.password
+                or target.query
+                or target.fragment
+                or target.path != "/"
+                or "cloud" in self.ollama_model.casefold()
+            ):
+                raise ValueError("Use the local model or the private laptop inference gateway.")
+        if self.redis_url:
+            if not {"jwt_secret", "data_key"} <= self.model_fields_set:
+                raise ValueError("Explicit signing and data keys are required for shared state.")
+            if not self.redis_url.get_secret_value().startswith(("redis://", "rediss://")):
+                raise ValueError("Invalid shared state URL.")
         if self.provider == "hosted":
             url = self.hosted_endpoint
             if (
@@ -46,6 +78,10 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "Hosted inference requires an HTTPS endpoint, model and private token."
                 )
+        if self.require_db_tls:
+            db = urlsplit(self.database_url.get_secret_value())
+            if not db.hostname or parse_qs(db.query).get("sslmode") != ["verify-full"]:
+                raise ValueError("Use a remote PostgreSQL URL with sslmode=verify-full.")
         if not self.in_memory:
             if not self.database_url.get_secret_value().startswith("postgresql+psycopg://"):
                 raise ValueError("Use a PostgreSQL connection for durable storage.")
@@ -64,6 +100,10 @@ class Settings(BaseSettings):
                 raise ValueError("Use independent secrets and unique key versions.")
             material.add(raw)
         return self
+
+    @property
+    def laptop_gateway(self) -> bool:
+        return self.provider == "ollama" and self.ollama_url.host == "10.77.0.2"
 
     @property
     def in_memory(self) -> bool:

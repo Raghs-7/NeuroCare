@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: consumer
+spec:
+  strategy: {type: Recreate}
+  replicas: 1
+  selector:
+    matchLabels: {app: consumer}
+  template:
+    metadata:
+      labels: {app: consumer, db: client, events: client}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: consumer
+          image: neurocare-backend:v1
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 80m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          command: [/srv/.venv/bin/python, -m, app.worker]
+          args: [consume]
+          envFrom:
+            - configMapRef: {name: runtime}
+            - secretRef: {name: opd-db}
+          env:
+            - {name: OPD_KAFKA_CA_FILE, value: /cert/ca.crt}
+          volumeMounts:
+            - {name: broker-ca, mountPath: /cert, readOnly: true}
+      volumes:
+        - name: broker-ca
+          secret:
+            secretName: opd-kafka
+            items: [{key: ca.crt, path: ca.crt}]

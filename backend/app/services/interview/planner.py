@@ -68,6 +68,10 @@ def choose(state: Intake, memo: Interview, suggested: str = "none") -> None:
         memo.revising = False
         focus(state, memo, "review", "review")
         return
+    # A label-only reading arrives on the symptom turn. Keep its suggestion
+    # until the required symptom questions and prior care have been addressed.
+    if suggested in {"course", "trigger", "impact", "episode"}:
+        memo.suggested = suggested
     care = _past_care(memo)
     if care:
         focus(state, memo, care[0])
@@ -110,8 +114,9 @@ def choose(state: Intake, memo: Interview, suggested: str = "none") -> None:
     gaps.extend(["visit", "treatment"])
     # Let the model prioritize one relevant open thread, never an unsupported
     # premise such as asking what happened after stopping an unreported drug.
-    if suggested in {"course", "trigger", "impact", "episode"} and memo.turns < 8:
-        gaps.insert(0, suggested)
+    if memo.suggested and memo.turns < 8:
+        gaps.insert(0, memo.suggested)
+    memo.suggested = None
     gaps.extend(["history", "medications"])
     if memo.turns < 11:
         gaps.extend(["impact", "lifestyle", "other"])

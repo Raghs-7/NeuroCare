@@ -10,10 +10,10 @@ from uuid import uuid4
 import httpx
 import pytest
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.core.config import Settings
-from app.db.models import AuditEvent, ClinicalRecord, ConsentRecord
+from app.db.models import AuditEvent, ClinicalRecord, ConsentRecord, OutboxEvent
 from app.main import create_app
 from app.providers.notifications import (
     NOTICE,
@@ -22,6 +22,7 @@ from app.providers.notifications import (
     configuration,
     deliver,
 )
+from app.services.outbox import NOTICES, REPORTS, Outbox
 
 EMAIL = {"channel": "email", "consent": True}
 CHAT = {"channel": "whatsapp", "consent": True}
@@ -45,11 +46,12 @@ def config(monkeypatch):
 
 
 @pytest.fixture
-async def clinic(config, monkeypatch):
-    app = create_app(Settings(provider="rules"))
+async def clinic(config, monkeypatch, request):
+    app = create_app(Settings(provider="rules", outbox_mode=getattr(request, "param", "off")))
     app.dependency_overrides[configuration] = lambda: config
     fake = AsyncMock()
     monkeypatch.setattr("app.api.notifications.deliver", fake)
+    monkeypatch.setattr("app.services.outbox.deliver", fake)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(
@@ -59,7 +61,7 @@ async def clinic(config, monkeypatch):
         assert (await client.get("notifications")).status_code == 401
         token = (await client.post("sessions", json={"consent": True})).json()["token"]
         client.headers["Authorization"] = "Bearer " + token
-        yield client, app.state.db, fake
+        yield client, app.state.sessions.reports, fake
 
 
 async def answer(client, text):
@@ -100,7 +102,8 @@ async def test_opt_in_only_for_confirmed_normal_reports(clinic):
 
 
 async def test_one_attempt_each_even_under_racing_requests_and_provider_failure(clinic, config):
-    client, db, fake = clinic
+    client, reports, fake = clinic
+    db = reports.db
     await finish(client)
     fake.assert_not_awaited()
     assert (await client.get("notifications")).json() == {"channels": ["email", "whatsapp"]}
@@ -138,7 +141,8 @@ async def test_one_attempt_each_even_under_racing_requests_and_provider_failure(
 
 
 async def test_disabled_and_expired_visits_cannot_send(clinic, config):
-    client, db, fake = clinic
+    client, reports, fake = clinic
+    db = reports.db
     await finish(client)
     config.enabled = False
     assert (await client.post("notifications", json=CHAT)).status_code == 503
@@ -149,6 +153,71 @@ async def test_disabled_and_expired_visits_cannot_send(clinic, config):
     assert (await client.get("notifications")).json() == {"channels": []}
     assert (await client.post("notifications", json=EMAIL)).status_code == 409
     fake.assert_not_awaited()
+
+
+@pytest.mark.parametrize("clinic", ["direct"], indirect=True)
+async def test_deferred_delivery_restarts_and_uncertain_send(clinic, config):
+    client, reports, fake = clinic
+    await finish(client)
+    for body in (EMAIL, CHAT):
+        queued = await client.post("notifications", json=body)
+        assert queued.status_code == 202 and queued.json() == {"status": "queued"}
+        assert (await client.post("notifications", json=body)).status_code == 409
+    fake.assert_not_awaited()
+    async with reports.db() as db:
+        assert (await db.scalars(select(ClinicalRecord))).one()
+    worker = Outbox(reports, config)
+    assert await worker.dispatch()  # report refresh
+    assert await worker.dispatch()
+    fake.assert_awaited_once_with(config, "email")
+    fake.side_effect = DeliveryError()
+    assert await worker.dispatch()
+    assert not await Outbox(reports, config).dispatch()
+    assert fake.await_count == 2
+    async with reports.db() as db:
+        jobs = await db.scalars(select(OutboxEvent))
+        assert {(job.kind, job.channel, job.status) for job in jobs} == {
+            (REPORTS, None, "done"),
+            (NOTICES, "email", "done"),
+            (NOTICES, "whatsapp", "uncertain"),
+        }
+
+
+@pytest.mark.parametrize("clinic", ["kafka"], indirect=True)
+@pytest.mark.parametrize(
+    "before_delivery", ["withdraw", "expire", "disable", "no_opt_in", "replay"]
+)
+async def test_recheck_before_sending_and_deduplicate(clinic, config, before_delivery):
+    client, reports, fake = clinic
+    await finish(client)
+    assert (await client.post("notifications", json=EMAIL)).json() == {"status": "queued"}
+    worker = Outbox(reports, config)
+    publish = AsyncMock()
+    assert await worker.dispatch(publish)
+    assert await worker.dispatch(publish)
+    job = publish.await_args.args[0]
+    assert job.type == NOTICES
+    assert set(job.model_dump()) == {"event_id", "type", "work_ref"}
+    async with reports.db() as db:
+        record = (await db.scalars(select(ClinicalRecord))).one()
+        assert {job.event_id, job.work_ref}.isdisjoint({record.id, record.consent_id})
+    if before_delivery == "withdraw":
+        assert (await client.delete("consent")).status_code == 204
+    elif before_delivery == "expire":
+        async with reports.db.begin() as db:
+            consent = (await db.scalars(select(ConsentRecord))).one()
+            consent.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    elif before_delivery == "disable":
+        config.enabled = False
+    elif before_delivery == "no_opt_in":
+        async with reports.db.begin() as db:
+            await db.execute(delete(AuditEvent).where(AuditEvent.action == "notify.email.opt_in"))
+    await worker.consume(job)
+    await Outbox(reports, config).consume(job)
+    if before_delivery == "replay":
+        fake.assert_awaited_once_with(config, "email")
+    else:
+        fake.assert_not_awaited()
 
 
 def test_fail_closed_settings(config, monkeypatch):

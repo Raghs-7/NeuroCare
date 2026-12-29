@@ -1,15 +1,19 @@
-"""Single-process, synthetic-only sessions. No transcripts, tokens or audio on disk."""
+"""Ephemeral visit state, local by default or shared by API workers via Redis."""
 
 import asyncio
 import logging
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from hashlib import sha256
 from time import monotonic
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.encryption import RecordIntegrityError
 from app.core.security import Security
 from app.providers.extraction import Extractor
 from app.providers.history import Reader
@@ -21,7 +25,7 @@ from app.services.interview.questions import render
 from app.services.languages import PACKS, canonical, detect, localize, warning_for
 from app.services.queue import ReportQueue
 from app.services.reception import lookup
-from app.services.reports import build_report
+from app.services.reports import Report, build_report
 
 
 class SessionError(Exception):
@@ -31,18 +35,24 @@ class SessionError(Exception):
         self.detail = detail
 
 
-@dataclass
-class Visit:
-    expires: float
+class Visit(BaseModel):
+    model_config = ConfigDict(
+        arbitrary_types_allowed=True, ser_json_bytes="hex", val_json_bytes="hex"
+    )
+
+    expires: float = Field(default=0, exclude=True)
+    version: int = 0
     language: str = "en"
     hosted_consent: bool = False
-    id: UUID = field(default_factory=uuid4)
-    consent_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    intake: Intake = field(default_factory=Intake)
-    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    id: UUID = Field(default_factory=uuid4)
+    consent_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    intake: Intake = Field(default_factory=Intake)
+    lock: asyncio.Lock = Field(default_factory=asyncio.Lock, exclude=True)
     last: Response | None = None
-    replies: dict[UUID, tuple[bytes, Response]] = field(default_factory=dict)
-    write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    replies: dict[UUID, tuple[bytes, Response]] = Field(default_factory=dict)
+    write_lock: AbstractAsyncContextManager[object] = Field(
+        default_factory=asyncio.Lock, exclude=True
+    )
 
 
 def _digest(value: str) -> bytes:
@@ -66,6 +76,7 @@ class Sessions:
         self.reader = reader
         self.reports = reports
         self.security = security
+        self.shared = security.shared
         self.ttl = ttl
         self.capacity = capacity
         self._visits: dict[bytes, Visit] = {}
@@ -92,19 +103,22 @@ class Sessions:
             hosted_consent=self.hosted and hosted_consent,
             expires=monotonic() + self.ttl,
         )
-        token = self.security.patient_token(visit.id)
-        self._visits[_digest(token)] = visit
+        if interview:
+            visit.intake = start_interview()
+            visit.last = render(visit.intake, language)
+        token = await self.security.patient_token(visit.id)
         try:
+            if self.shared:
+                await self.shared.create(visit.id, visit.model_dump_json())
+            else:
+                self._visits[_digest(token)] = visit
             await self.reports.accept(
                 visit.id, visit.consent_at, hosted=visit.hosted_consent, interview=interview
             )
         except BaseException:
-            self._visits.pop(_digest(token), None)
-            self.security.revoke(token)
+            await self.forget(visit.id)
+            await self.security.revoke(token)
             raise
-        if interview:
-            visit.intake = start_interview()
-            visit.last = render(visit.intake, language)
         return SessionCreated(
             token=token,
             session_ttl_seconds=self.ttl,
@@ -114,43 +128,89 @@ class Sessions:
             ),
         )
 
-    def get(self, token: str) -> Visit:
-        self.security.verify(token, "patient")
+    async def _snapshot(self, token: str) -> Visit:
+        actor = await self.security.verify(token, "patient")
+        if self.shared:
+            try:
+                snapshot = Visit.model_validate_json(await self.shared.load(actor.id))
+            except ValidationError:
+                raise RecordIntegrityError("Invalid visit data.") from None
+            snapshot.write_lock = self.shared.lease(actor.id, "write")
+            return snapshot
         visit = self._visits.get(_digest(token))
         if visit is None or visit.expires <= monotonic():
             self._visits.pop(_digest(token), None)
             raise SessionError(401, "Session ended. Please start again.")
         return visit
 
-    def forget(self, visit_id: UUID) -> None:
+    async def _check_consent(self, visit: Visit, turn: Turn | None = None) -> None:
+        # Withdrawal or a final report can commit just before an API worker
+        # dies. Never continue that stale snapshot except to finish a retry.
+        if self.shared:
+            committed = await self.reports.visit_status(visit.id)
+            if committed and not (visit.last and visit.last.complete):
+                if turn and committed == self.shared.final_key(visit.id, turn.turn_id, turn.text):
+                    return
+                raise SessionError(409, "Screening has ended.")
+
+    async def get(self, token: str) -> Visit:
+        visit = await self._snapshot(token)
+        await self._check_consent(visit)
+        return visit
+
+    async def forget(self, visit_id: UUID) -> None:
+        if self.shared:
+            await self.shared.forget(visit_id)
+            return
         # An administrator can erase a submitted record while its kiosk is still open.
         for key, visit in list(self._visits.items()):
             if visit.id == visit_id:
                 del self._visits[key]
 
     async def end(self, token: str, *, withdraw: bool = False) -> None:
-        visit = self.get(token)
+        # Keep withdrawal available even if a previous confirmation lost its reply.
+        visit = await self._snapshot(token)
         async with visit.write_lock:
-            self.get(token)
+            await self._snapshot(token)
             await self.reports.end(visit.id, withdraw=withdraw)
-            self._visits.pop(_digest(token), None)
-            self.security.revoke(token)
+            await self.forget(visit.id)
+            await self.security.revoke(token)
 
     async def feedback(self, token: str, feedback: Feedback) -> None:
-        visit = self.get(token)
+        visit = await self.get(token)
         async with visit.write_lock:
-            self.get(token)
+            await self.get(token)
             await self.reports.feedback(visit.id, feedback)
 
+    @asynccontextmanager
+    async def _locked(self, token: str) -> AsyncIterator[tuple[Visit, str]]:
+        # The session may have changed while this request waited for a lock.
+        if self.shared:
+            actor = await self.security.verify(token, "patient")
+            async with self.shared.lease(actor.id, "turn") as owner:
+                yield await self._snapshot(token), owner
+        else:
+            visit = await self.get(token)
+            async with visit.lock:
+                yield await self.get(token), ""
+
+    async def _save(self, token: str, visit: Visit, owner: str) -> None:
+        visit.version += 1
+        if self.shared:
+            await self.shared.check(
+                token, visit.id, visit.version - 1, owner, visit.model_dump_json()
+            )
+        else:
+            visit.expires = monotonic() + self.ttl
+
     async def language(self, token: str, language: str) -> Response:
-        visit = self.get(token)
-        async with visit.lock:
-            self.get(token)
+        async with self._locked(token) as (visit, owner):
+            await self._check_consent(visit)
             if visit.last and visit.last.complete:
                 raise SessionError(409, "Screening has ended.")
             visit.language = language
-            visit.expires = monotonic() + self.ttl
             visit.last = self.prompt(visit.intake, language)
+            await self._save(token, visit, owner)
             return visit.last
 
     @staticmethod
@@ -161,12 +221,10 @@ class Sessions:
         return Response(language=language, **prompt.model_dump())
 
     async def turn(self, token: str, turn: Turn) -> Response:
-        visit = self.get(token)
-        async with visit.lock:
-            # The session may have been cleared while this request waited for a lock.
-            self.get(token)
+        async with self._locked(token) as (visit, owner):
             previous = visit.replies.get(turn.turn_id)
             if previous:
+                await self._check_consent(visit, turn)
                 if previous[0] != _digest(turn.text):
                     raise SessionError(409, "A turn ID cannot be reused for different input.")
                 return previous[1]
@@ -175,6 +233,9 @@ class Sessions:
             intake = visit.intake.model_copy(deep=True)
             language = detect(turn.text, visit.language)
             warning = warning_for(turn.text, language, intake)
+            # An urgent save checks consent in its own bounded transaction.
+            if not warning:
+                await self._check_consent(visit, turn)
             text = canonical(turn.text, language, intake)
             if warning:
                 reply = Response(
@@ -196,7 +257,10 @@ class Sessions:
             elif intake.interview:
                 reader = self.reader if not self.hosted or visit.hosted_consent else None
                 reply = await respond(intake, turn.text, language, reader)
-                self.get(token)
+                if self.shared:
+                    await self._check_consent(visit, turn)
+                else:
+                    await self.get(token)
             else:
                 suggestions = []
                 if (
@@ -205,25 +269,39 @@ class Sessions:
                     and needs_extraction(intake, text)
                 ):
                     suggestions = await self.extractor.suggest(turn.text)
-                    self.get(token)
+                    await self.get(token)
                 prompt = localize(advance(intake, text, suggestions), intake, language)
                 reply = Response(language=language, **prompt.model_dump())
             # An interrupted or abandoned form must never look like a confirmed visit.
-            if warning or intake.field == "complete":
-                report = build_report(intake, urgent_reason=turn.text if warning else None)
-                async with visit.write_lock:
-                    self.get(token)
-                    try:
-                        async with asyncio.timeout(2 if warning else 10):
-                            await self.reports.add(visit.id, report)
-                    except (SQLAlchemyError, TimeoutError):
-                        if not warning:
-                            raise SessionError(503, "Could not save. Please retry.") from None
-                        # Emergency guidance must still reach the patient during an outage.
-                        logging.getLogger(__name__).error("Urgent record storage unavailable")
-            visit.language = language
-            visit.intake = intake
-            visit.expires = monotonic() + self.ttl
-            visit.last = reply
-            visit.replies[turn.turn_id] = (_digest(turn.text), reply)
+            try:
+                if warning or intake.field == "complete":
+                    report = build_report(intake, urgent_reason=turn.text if warning else None)
+                    await self._record(token, visit, owner, turn, report)
+                visit.language = language
+                visit.intake = intake
+                visit.last = reply
+                visit.replies[turn.turn_id] = (_digest(turn.text), reply)
+                await self._save(token, visit, owner)
+            except RedisError:
+                if not warning:
+                    raise
+                logging.getLogger(__name__).error("Urgent visit storage unavailable")
             return reply
+
+    async def _record(
+        self, token: str, visit: Visit, owner: str, turn: Turn, report: Report
+    ) -> None:
+        try:
+            async with asyncio.timeout(2 if report.urgent else 10), visit.write_lock:
+                if self.shared:
+                    await self.shared.check(token, visit.id, visit.version, owner)
+                    marker = self.shared.final_key(visit.id, turn.turn_id, turn.text)
+                    await self.reports.add(visit.id, report, turn_key=marker)
+                else:
+                    await self.get(token)
+                    await self.reports.add(visit.id, report)
+        except (SQLAlchemyError, TimeoutError):
+            if not report.urgent:
+                raise SessionError(503, "Could not save. Please retry.") from None
+            # Emergency guidance must still reach the patient during an outage.
+            logging.getLogger(__name__).error("Urgent record storage unavailable")

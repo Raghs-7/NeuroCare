@@ -5,7 +5,10 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.encryption import RecordIntegrityError
 from app.schemas import Consent, Feedback, Language, Response, SessionCreated, SocketAuth, Turn
 from app.services.sessions import SessionError, Sessions
 
@@ -72,7 +75,7 @@ async def live(ws: WebSocket) -> None:
     try:
         async with asyncio.timeout(5):
             auth = SocketAuth.model_validate_json(await ws.receive_text())
-        store.get(auth.token)
+        await store.get(auth.token)
         await ws.send_json({"type": "ready"})
         while True:
             async with asyncio.timeout(ws.app.state.settings.session_ttl_seconds):
@@ -83,6 +86,8 @@ async def live(ws: WebSocket) -> None:
             if reply.complete:
                 await ws.close()
                 return
+    except (RedisError, SQLAlchemyError, RecordIntegrityError):
+        await ws.close(code=1013)
     except WebSocketDisconnect:
         return
     except (TimeoutError, HTTPException, SessionError, ValidationError, KeyError):

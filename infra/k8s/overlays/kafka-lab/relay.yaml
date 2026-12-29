@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          args: [relay]
+          env:
+            - {name: OPD_KAFKA_CA_FILE, value: /cert/ca.crt}
+          volumeMounts:
+            - {name: broker-ca, mountPath: /cert, readOnly: true}
+      volumes:
+        - name: broker-ca
+          secret:
+            secretName: opd-kafka
+            items: [{key: ca.crt, path: ca.crt}]

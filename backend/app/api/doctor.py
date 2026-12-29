@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api.routes import Store, Token
 from app.core.security import Actor, Security
-from app.db.models import AuditEvent, User
+from app.db.models import AuditEvent, ClinicalRecord, ConsentRecord, User, now
 from app.services.queue import event
 from app.services.reports import Report, ReportSummary, render_pdf
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/v1")
 def require(*roles: str) -> Callable[..., Awaitable[Actor]]:
     async def authorize(request: Request, token: Token) -> Actor:
         security: Security = request.app.state.security
-        actor = security.verify(token)
+        actor = await security.verify(token)
         async with request.app.state.db.begin() as db:
             if actor.role in roles and await db.scalar(
                 select(User.id).where(
@@ -71,7 +71,23 @@ async def download(
     async with request.app.state.pdf_limit:
         report = await store.reports.find(actor, report_id, "report.pdf")
         pdf = await run_in_threadpool(render_pdf, report)
-        store.security.verify(token, "doctor")
+        # Generation can outlive the session, assignment, account or consent.
+        await store.security.verify(token, "doctor")
+        async with request.app.state.db() as db:
+            authorized = await db.scalar(
+                select(ClinicalRecord.id)
+                .join(ConsentRecord)
+                .join(User, User.id == ClinicalRecord.doctor_id)
+                .where(
+                    ClinicalRecord.id == report_id,
+                    ClinicalRecord.doctor_id == actor.id,
+                    ConsentRecord.expires_at > now(),
+                    User.active.is_(True),
+                    User.role == "doctor",
+                )
+            )
+            if authorized is None:
+                raise HTTPException(404, "Report not found.")
         return Response(
             pdf,
             media_type="application/pdf",
@@ -110,4 +126,4 @@ async def audit(request: Request, actor: Admin) -> list[AuditEntry]:
 
 @router.delete("/operations/reports/{report_id:uuid}", status_code=204)
 async def delete_report(report_id: UUID, store: Store, actor: Admin) -> None:
-    store.forget(await store.reports.remove(actor, report_id))
+    await store.forget(await store.reports.remove(actor, report_id))
